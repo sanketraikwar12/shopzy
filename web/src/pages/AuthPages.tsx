@@ -150,19 +150,6 @@ export function LoginPage() {
           Create an account
         </Link>
       </p>
-
-      {/* Seeded demo credentials must never ship to production: they would
-          advertise working admin/owner logins to every visitor. */}
-      {import.meta.env.DEV && (
-        <details className="mt-5 rounded-xl border border-ink-200 dark:border-slate-800 bg-ink-50 dark:bg-slate-800/60 px-4 py-3 text-xs text-ink-600 dark:text-slate-400">
-          <summary className="cursor-pointer font-medium text-ink-700 dark:text-slate-200">Demo accounts</summary>
-          <ul className="mt-2 space-y-1 font-mono">
-            <li>admin@shopzy.in · Admin@1234</li>
-            <li>owner1@shopzy.in · Password@123</li>
-            <li>aditya.sharma@example.com · Password@123</li>
-          </ul>
-        </details>
-      )}
     </AuthShell>
   );
 }
