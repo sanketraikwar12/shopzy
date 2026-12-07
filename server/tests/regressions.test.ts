@@ -1,3 +1,4 @@
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 /**
  * Regression tests for bugs found during the production-readiness review.
  *
@@ -50,8 +51,8 @@ describe('account deletion', () => {
     const first = await createUserAndSignIn('customer');
     const second = await createUserAndSignIn('customer');
 
-    const a = await request(getApp()).delete(`${API}/me/account`).set(auth(first.token));
-    const b = await request(getApp()).delete(`${API}/me/account`).set(auth(second.token));
+    const a = await request(getApp()).delete(`${API}/me/account`).set(auth(first.token)).send({ password: STRONG_PASSWORD });
+    const b = await request(getApp()).delete(`${API}/me/account`).set(auth(second.token)).send({ password: STRONG_PASSWORD });
 
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
@@ -475,7 +476,7 @@ describe('shop update re-verification', () => {
 describe('rate limiter resilience', () => {
   it('allows requests through when the counter backend fails', async () => {
     const { cache } = await import('../src/utils/cache');
-    const spy = jest.spyOn(cache, 'incr').mockRejectedValue(new Error('redis is down'));
+    const spy = vi.spyOn(cache, 'incr').mockRejectedValue(new Error('redis is down'));
 
     try {
       const res = await request(getApp()).get(`${API}/health`);

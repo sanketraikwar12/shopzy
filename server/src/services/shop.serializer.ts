@@ -20,7 +20,11 @@ export function activeOffers(shop: ShopLike, now = new Date()): IOffer[] {
 
 function priceRangeOf(shop: ShopLike) {
   if (shop.priceRange?.max) return shop.priceRange;
-  const prices = (shop.pricing?.items ?? []).filter((i: any) => i.isAvailable !== false).map((i: any) => i.price);
+  // Aggregation rows (e.g. price comparison after $unwind) expose pricing.items
+  // as a single subdocument rather than an array — normalise both shapes.
+  const raw = shop.pricing?.items;
+  const items: any[] = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const prices = items.filter((i) => i.isAvailable !== false).map((i) => i.price);
   return prices.length ? { min: Math.min(...prices), max: Math.max(...prices) } : { min: 0, max: 0 };
 }
 
@@ -38,6 +42,10 @@ export function serializeShopCard(shop: ShopLike, opts: SerializeOptions = {}) {
   const openState = getOpenState(shop.businessHours, now);
   const offers = activeOffers(shop, now);
   const coords = shop.location?.coordinates as [number, number] | undefined;
+  // $unwind in aggregation pipelines (price comparison) turns this array into a
+  // single subdocument; count either shape correctly.
+  const rawItems = shop.pricing?.items;
+  const itemCount = Array.isArray(rawItems) ? rawItems.length : rawItems ? 1 : 0;
 
   const distance =
     opts.origin && coords ? roundKm(shop.distanceKm ?? distanceKm(opts.origin, coords)) : undefined;
@@ -70,7 +78,7 @@ export function serializeShopCard(shop: ShopLike, opts: SerializeOptions = {}) {
     },
     priceRange: priceRangeOf(shop),
     currency: shop.pricing?.currency ?? 'INR',
-    itemCount: shop.pricing?.items?.length ?? 0,
+    itemCount,
     features: shop.features ?? {},
     offerCount: offers.length,
     topOffer: offers[0]
@@ -114,6 +122,8 @@ export function serializeShopDetail(shop: ShopLike, opts: SerializeOptions = {})
         price: i.price,
         comparePrice: i.comparePrice,
         unit: i.unit,
+        catalogId: i.catalogId,
+        priceConfirmedAt: i.priceConfirmedAt,
         category: i.category,
         isAvailable: i.isAvailable !== false,
         image: i.image,

@@ -4,10 +4,11 @@ import { ZodError } from 'zod';
 import { isDev } from '../config/env';
 import { logger } from '../config/logger';
 import { ApiError } from '../utils/ApiError';
+import { reportError } from '../utils/error-reporter';
 
 export function notFoundHandler(req: Request, _res: Response, next: NextFunction) {
   // Truncate and sanitise the reflected URL to prevent content injection (A03).
-  const safeUrl = req.originalUrl.slice(0, 120).replace(/[<>"'&]/g, '');
+  const safeUrl = req.path.slice(0, 120).replace(/[<>"'&]/g, '');
   next(ApiError.notFound(`Route ${req.method} ${safeUrl} not found`));
 }
 
@@ -46,6 +47,9 @@ function normalise(err: unknown): NormalisedError {
   }
 
   const anyErr = err as { code?: number; keyValue?: Record<string, unknown>; name?: string; message?: string };
+  const httpError = err as { type?: string; status?: number };
+  if (httpError?.type === 'entity.too.large') return { statusCode: 413, code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' };
+  if (httpError?.type === 'entity.parse.failed') return { statusCode: 400, code: 'INVALID_JSON', message: 'Invalid JSON request body' };
 
   if (anyErr?.code === 11000) {
     const field = Object.keys(anyErr.keyValue ?? {})[0] ?? 'field';
@@ -72,15 +76,18 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
 
   const logPayload = {
     method: req.method,
-    url: req.originalUrl,
+    url: req.path,
     statusCode,
     code,
-    requestId: (req as Request & { id?: string }).id,
-    userId: (req as Request & { user?: { id: string } }).user?.id,
+    requestId: req.id,
+    traceId: req.traceId,
+    userId: req.user?.id,
   };
 
   if (statusCode >= 500) {
     logger.error(message, { ...logPayload, stack: (err as Error)?.stack });
+    // Fire-and-forget: alerting must never delay or alter the response.
+    reportError(err, logPayload);
   } else {
     logger.warn(message, { ...logPayload, ...(details ? { details } : {}) });
   }

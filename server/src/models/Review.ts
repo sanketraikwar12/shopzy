@@ -13,6 +13,7 @@ export interface IReview extends Document {
   reply?: { comment: string; respondedAt: Date; respondedBy: Types.ObjectId };
   isVerifiedPurchase: boolean;
   isActive: boolean;
+  isModerated: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -46,6 +47,7 @@ const reviewSchema = new Schema<IReview>(
 
     isVerifiedPurchase: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
+    isModerated: { type: Boolean, default: false },
   },
   {
     timestamps: true,

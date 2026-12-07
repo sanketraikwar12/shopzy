@@ -1,3 +1,4 @@
+import { beforeEach, describe, it, expect } from 'vitest';
 import fs from 'fs';
 import request from 'supertest';
 import { Shop } from '../src/models';
@@ -150,13 +151,13 @@ describe('GET /shops/compare — price comparison', () => {
       name: 'Expensive Salon',
       slug: 'expensive-salon',
       coordinates: MP_NAGAR,
-      items: [{ name: 'Haircut (Men)', price: 400 }],
+      items: [{ name: 'Haircut (Men)', price: 400, catalogId: 'mens-basic-haircut' }],
     });
     await seedShop(String(user._id), {
       name: 'Cheap Salon',
       slug: 'cheap-salon',
       coordinates: ARERA_COLONY,
-      items: [{ name: 'Haircut (Men)', price: 150 }],
+      items: [{ name: 'Haircut (Men)', price: 150, catalogId: 'mens-basic-haircut' }],
     });
 
     const res = await request(getApp())
@@ -176,10 +177,10 @@ describe('GET /shops/compare — price comparison', () => {
     const { user } = await createUser({ role: 'owner' });
     await seedShop(String(user._id), {
       slug: 'partial-stock',
-      items: [{ name: 'Widget', price: 100, isAvailable: false }],
+      items: [{ name: 'Haircut', price: 100, isAvailable: false, catalogId: 'mens-basic-haircut' }],
     });
 
-    const res = await request(getApp()).get(`${API}/shops/compare`).query({ item: 'Widget' });
+    const res = await request(getApp()).get(`${API}/shops/compare`).query({ item: 'Haircut' });
     expect(res.body.data).toHaveLength(0);
   });
 
@@ -222,6 +223,46 @@ describe('GET /shops/:slug', () => {
     await new Promise((r) => setTimeout(r, 120));
     const fresh = await Shop.findOne({ slug: 'detail-shop' }).lean();
     expect(fresh!.analytics.views).toBe(1);
+  });
+
+  it('counts a repeat visit from the same visitor as a view but not a second unique', async () => {
+    const { user } = await createUser({ role: 'owner' });
+    await seedShop(String(user._id), { name: 'Repeat Shop', slug: 'repeat-shop' });
+
+    await request(getApp()).get(`${API}/shops/repeat-shop`);
+    await new Promise((r) => setTimeout(r, 120));
+    await request(getApp()).get(`${API}/shops/repeat-shop`);
+    await new Promise((r) => setTimeout(r, 120));
+
+    const fresh = await Shop.findOne({ slug: 'repeat-shop' }).lean();
+    expect(fresh!.analytics.views).toBe(2);
+    expect(fresh!.analytics.uniqueViews).toBe(1);
+  });
+
+  it('keeps resolving a retired slug after a rename and returns the canonical one', async () => {
+    const { user, token } = await createUserAndSignIn('owner');
+    const shop = await seedShop(String(user._id), { name: 'Old Name Shop', slug: 'old-name-shop' });
+
+    const renamed = await request(getApp())
+      .put(`${API}/shops/${shop._id}`)
+      .set(auth(token))
+      .send({ name: 'New Name Shop' });
+    expect(renamed.status).toBe(200);
+
+    // Renaming a verified shop re-opens verification; re-verify as admin so
+    // unauthenticated visitors can resolve the retired slug publicly.
+    const { token: adminToken } = await createUserAndSignIn('admin');
+    const verified = await request(getApp())
+      .put(`${API}/admin/shops/${shop._id}/verify`)
+      .set(auth(adminToken))
+      .send({ status: 'verified' });
+    expect(verified.status).toBe(200);
+
+    const res = await request(getApp()).get(`${API}/shops/old-name-shop`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.slug).toContain('new-name-shop');
+    // The retired-slug list is internal routing state, not API output.
+    expect(res.body.data.previousSlugs).toBeUndefined();
   });
 
   it('404s for an unknown slug', async () => {
@@ -416,7 +457,7 @@ describe('GET /shops — hasOffers filter', () => {
 describe('shop photos & opening hours (owner dashboard)', () => {
   // A 1x1 PNG — smallest thing multer will accept as an image.
   const PNG = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
   );
 

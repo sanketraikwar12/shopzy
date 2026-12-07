@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { isProd } from '../config/env';
+import { env, isProd } from '../config/env';
 import { clearCsrfCookie, setCsrfCookie } from '../middleware/csrf';
 import { ApiError } from '../utils/ApiError';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -9,7 +9,7 @@ import * as authService from '../services/auth.service';
 import { User } from '../models/User';
 
 const REFRESH_COOKIE = 'refreshToken';
-const REFRESH_COOKIE_PATH = '/api/v1/auth';
+const REFRESH_COOKIE_PATH = `${env.API_PREFIX}/auth`;
 
 function setRefreshCookie(res: Response, token: string) {
   res.cookie(REFRESH_COOKIE, token, {

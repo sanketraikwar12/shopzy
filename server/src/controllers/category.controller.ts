@@ -12,6 +12,11 @@ import { toSlug } from '../utils/slug';
 export const list = asyncHandler(async (_req: Request, res: Response) => {
   const categories = await cached('categories:all', CacheTTL.categories, async () => {
     const rows = await Category.find({ isActive: true, parentId: null }).sort({ displayOrder: 1, name: 1 }).lean();
+    const counts = await Shop.aggregate([
+      { $match: { isActive: true, 'verification.status': 'verified' } },
+      { $group: { _id: '$basicInfo.category', count: { $sum: 1 } } },
+    ]);
+    const countByCategory = new Map(counts.map((entry) => [entry._id, entry.count]));
     return rows.map((c: any) => ({
       id: String(c._id),
       name: c.name,
@@ -21,7 +26,7 @@ export const list = asyncHandler(async (_req: Request, res: Response) => {
       color: c.color,
       image: c.image,
       subCategories: c.subCategories ?? [],
-      shopCount: c.stats?.activeShopCount ?? 0,
+      shopCount: countByCategory.get(c.slug) ?? 0,
     }));
   });
 
@@ -42,7 +47,7 @@ export const getBySlug = asyncHandler(async (req: Request, res: Response) => {
     image: category.image,
     subCategories: category.subCategories ?? [],
     meta: category.meta,
-    shopCount: category.stats?.activeShopCount ?? 0,
+    shopCount: await Shop.countDocuments({ 'basicInfo.category': category.slug, isActive: true, 'verification.status': 'verified' }),
   });
 });
 

@@ -11,6 +11,7 @@ const router = Router();
 
 // Every route below requires an authenticated admin.
 router.use(requireAuth, requireAdmin);
+router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
 router.get('/dashboard', ctrl.dashboard);
 router.get('/analytics', ctrl.platformAnalytics);

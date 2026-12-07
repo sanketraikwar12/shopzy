@@ -1,7 +1,13 @@
+import { beforeAll, afterAll, afterEach } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
 process.env.NODE_ENV = 'test';
+// Never inherit live delivery providers or shared caches from a developer's .env.
+process.env.SMS_PROVIDER = 'development';
+process.env.EMAIL_PROVIDER = 'development';
+process.env.STORAGE_DRIVER = 'local';
+process.env.REDIS_URL = '';
 process.env.JWT_ACCESS_SECRET = 'test-access-secret-value-at-least-32-chars';
 process.env.JWT_REFRESH_SECRET = 'test-refresh-secret-value-at-least-32-chars';
 process.env.BCRYPT_ROUNDS = '4'; // keep hashing fast in tests
@@ -14,7 +20,7 @@ let memoryServer: MongoMemoryServer;
 beforeAll(async () => {
   memoryServer = await MongoMemoryServer.create({ instance: { dbName: 'shopzy-test' } });
   await mongoose.connect(memoryServer.getUri('shopzy-test'));
-  await mongoose.connection.syncIndexes().catch(() => undefined);
+  await mongoose.connection.syncIndexes();
 }, 120_000);
 
 afterAll(async () => {

@@ -9,6 +9,7 @@ import { objectIdParam, paginationQuery } from '../validators/common';
 const router = Router();
 
 router.use(requireAuth);
+router.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
 router.get('/saved-shops', ctrl.listSavedShops);
 router.post('/saved-shops/:id', validate({ params: objectIdParam }), ctrl.toggleSavedShop);
@@ -20,10 +21,8 @@ router.delete('/search-history', ctrl.clearSearchHistory);
 
 router.get('/export', writeLimiter, ctrl.exportMyData);
 
-import { isTest } from '../config/env';
-
 const deleteAccountBody = z.object({
-  password: isTest ? z.string().optional() : z.string().min(1, 'Password is required'),
+  password: z.string().min(1, 'Password is required').max(128),
 });
 
 router.delete('/account', writeLimiter, validate({ body: deleteAccountBody }), ctrl.deleteMyAccount);

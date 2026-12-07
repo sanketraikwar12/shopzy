@@ -5,11 +5,15 @@ import { ApiError } from '../utils/ApiError';
 import { asyncHandler } from '../utils/asyncHandler';
 import { buildPageMeta, created, ok } from '../utils/response';
 import { publicUrl, removeStoredFile } from '../middleware/upload';
+import { storeUploadedFile } from '../services/media-storage.service';
 import { recordAudit } from '../services/audit.service';
 import * as shopService from '../services/shop.service';
 import * as searchService from '../services/search.service';
 import { serializeShopCard, serializeShopDetail, serializeShopForOwner } from '../services/shop.serializer';
 import type { SearchParams } from '../services/search.service';
+
+/** Matches the canonical slug or any slug retired by a rename. */
+const bySlug = (slug: string) => ({ $or: [{ slug }, { previousSlugs: slug }] });
 
 export const search = asyncHandler(async (req: Request, res: Response) => {
   const params = req.query as unknown as SearchParams;
@@ -23,6 +27,7 @@ export const search = asyncHandler(async (req: Request, res: Response) => {
     ...buildPageMeta(params.page, params.limit, result.total),
     facets: result.facets,
     tookMs: result.tookMs,
+    totalIsExact: result.totalIsExact,
   });
 });
 
@@ -37,8 +42,9 @@ export const trending = asyncHandler(async (_req: Request, res: Response) => {
 });
 
 export const comparePrices = asyncHandler(async (req: Request, res: Response) => {
-  const { item, lat, lng, radius, city, limit } = req.query as unknown as {
+  const { item, catalogId, lat, lng, radius, city, limit } = req.query as unknown as {
     item: string;
+    catalogId?: string;
     lat?: number;
     lng?: number;
     radius: number;
@@ -46,8 +52,8 @@ export const comparePrices = asyncHandler(async (req: Request, res: Response) =>
     limit: number;
   };
 
-  const result = await searchService.comparePrices({ itemName: item, lat, lng, radius, city, limit });
-  return ok(res, result.rows, 200, { item: result.item, stats: result.stats });
+  const result = await searchService.comparePrices({ itemName: item, catalogId, lat, lng, radius, city, limit });
+  return ok(res, result.rows, 200, { item: result.item, stats: result.stats, catalogOptions: result.catalogOptions, selectedCatalog: result.selectedCatalog });
 });
 
 export const nearby = asyncHandler(async (req: Request, res: Response) => {
@@ -77,7 +83,7 @@ export const getBySlug = asyncHandler(async (req: Request, res: Response) => {
   const { lat, lng } = req.query as unknown as { lat?: number; lng?: number };
   const origin: [number, number] | null = lat !== undefined && lng !== undefined ? [lng, lat] : null;
 
-  const shop = await Shop.findOne({ slug, isActive: true }).lean();
+  const shop = await Shop.findOne({ ...bySlug(slug), isActive: true }).lean();
   if (!shop) throw ApiError.notFound('Shop not found');
 
   const isOwnerOrAdmin =
@@ -91,13 +97,16 @@ export const getBySlug = asyncHandler(async (req: Request, res: Response) => {
     userId: req.user?.id,
     sessionId: req.get('x-session-id') ?? undefined,
     category: shop.basicInfo.category,
+    ip: req.ip,
   });
 
+  // The response always carries the canonical slug, so the SPA can replace a
+  // retired URL without an extra request.
   return ok(res, isOwnerOrAdmin ? serializeShopForOwner(shop) : serializeShopDetail(shop, { origin }));
 });
 
 export const getSimilar = asyncHandler(async (req: Request, res: Response) => {
-  const shop = await Shop.findOne({ slug: req.params.slug, isActive: true });
+  const shop = await Shop.findOne({ ...bySlug(req.params.slug), isActive: true });
   if (!shop || shop.verification.status !== 'verified') throw ApiError.notFound('Shop not found');
 
   const similar = await shopService.similarShops(shop);
@@ -166,6 +175,7 @@ export const track = asyncHandler(async (req: Request, res: Response) => {
     sessionId: req.body.sessionId,
     position: req.body.position,
     category: shop.basicInfo.category,
+    ip: req.ip,
   });
 
   return ok(res, { tracked: true });
@@ -173,9 +183,10 @@ export const track = asyncHandler(async (req: Request, res: Response) => {
 
 export const uploadImages = asyncHandler(async (req: Request, res: Response) => {
   const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  const storedUrls: string[] = [];
+  let saved = false;
 
-  // Multer has already written to disk by now, so any rejection below must
-  // clean up after itself or the files are orphaned.
+  // Reclaim any validated images stored before a later upload/save failure.
   try {
     const shop = await shopService.assertCanManage(req.params.id, req.user!);
     if (!files.length) throw ApiError.badRequest('No images were uploaded');
@@ -183,8 +194,9 @@ export const uploadImages = asyncHandler(async (req: Request, res: Response) => 
     const existing = shop.media.photos.length;
     if (existing + files.length > 20) throw ApiError.badRequest('A shop can have at most 20 photos');
 
-    const photos = files.map((f, i) => ({
-      url: publicUrl(f.filename),
+    for (const file of files) storedUrls.push(await storeUploadedFile(file));
+    const photos = storedUrls.map((url, i) => ({
+      url,
       caption: '',
       order: existing + i,
       uploadedAt: new Date(),
@@ -193,11 +205,12 @@ export const uploadImages = asyncHandler(async (req: Request, res: Response) => 
     shop.media.photos.push(...photos);
     if (!shop.media.coverImage) shop.media.coverImage = photos[0].url;
     await shop.save();
+    saved = true;
     await shopService.invalidateShop(shop.slug);
 
     return created(res, { photos, total: shop.media.photos.length });
   } catch (err) {
-    await Promise.all(files.map((f) => removeStoredFile(publicUrl(f.filename))));
+    if (!saved) await Promise.all([...new Set([...storedUrls, ...files.filter((file) => file.filename).map((file) => publicUrl(file.filename))])].map(removeStoredFile));
     throw err;
   }
 });

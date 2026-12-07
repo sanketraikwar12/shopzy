@@ -14,15 +14,21 @@ import { generalLimiter } from './middleware/rateLimit';
 import { requestContext } from './middleware/requestContext';
 import { mongoSanitize } from './middleware/sanitize';
 import { UPLOAD_ROOT } from './middleware/upload';
+import { metricsHandler, metricsMiddleware } from './utils/metrics';
 import routes from './routes';
 
 export function createApp(): Application {
   const app = express();
 
-  // Required for correct req.ip behind a load balancer / CDN. Honour the
-  // explicit setting when given; otherwise assume one proxy hop in production.
-  if (env.TRUST_PROXY || isProd) app.set('trust proxy', 1);
+  // Enable only when direct access is blocked and exactly one trusted proxy
+  // supplies the client address. Direct deployments must ignore forwarded IPs.
+  if (env.TRUST_PROXY) app.set('trust proxy', 1);
   app.disable('x-powered-by');
+
+  // --- Allowed origins for CORS & CSP --------------------------------------
+  const allowedOrigins = env.CLIENT_ORIGIN.split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
 
   // --- Security headers (OWASP A05) -----------------------------------------
   app.use(
@@ -33,7 +39,7 @@ export function createApp(): Application {
           scriptSrc: ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
-          connectSrc: ["'self'", env.CLIENT_ORIGIN],
+          connectSrc: ["'self'", ...allowedOrigins],
           fontSrc: ["'self'", 'data:'],
           objectSrc: ["'none'"],
           frameAncestors: ["'none'"],
@@ -56,9 +62,6 @@ export function createApp(): Application {
   });
 
   // --- CORS: explicit allow-list, never a wildcard with credentials ---------
-  const allowedOrigins = env.CLIENT_ORIGIN.split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
   app.use(
     cors({
       origin(origin, callback) {
@@ -70,8 +73,8 @@ export function createApp(): Application {
       },
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Session-Id', 'X-CSRF-Token'],
-      exposedHeaders: ['X-Request-Id', 'X-RateLimit-Remaining'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Session-Id', 'X-CSRF-Token', 'Idempotency-Key'],
+      exposedHeaders: ['X-Request-Id', 'X-RateLimit-Remaining', 'Idempotent-Replay', 'traceparent'],
       maxAge: 86400,
     }),
   );
@@ -86,6 +89,8 @@ export function createApp(): Application {
   app.use(mongoSanitize); // NoSQL operator injection (A03)
 
   app.use(requestContext);
+  // Records per-route request counts and latency percentiles for /metrics.
+  app.use(metricsMiddleware);
 
   // Uploaded media. In production this is served from S3/Cloudinary via the CDN.
   app.use(
@@ -112,6 +117,11 @@ export function createApp(): Application {
     });
   });
 
+  // Prometheus scrape endpoint. Protect with METRICS_TOKEN and keep it off the
+  // public load balancer; /metrics is intentionally outside the API prefix so
+  // general rate limiting does not throttle scrapers.
+  app.get('/metrics', metricsHandler);
+
   // --- API -------------------------------------------------------------------
   app.use(env.API_PREFIX, generalLimiter, routes);
 
@@ -119,7 +129,8 @@ export function createApp(): Application {
     res.json({
       name: 'SHOPZY API',
       version: '1.0.0',
-      docs: `${env.API_PREFIX}/health`,
+      docs: `${env.API_PREFIX}/docs`,
+      openapi: `${env.API_PREFIX}/openapi.json`,
       description: 'Local business discovery & price comparison platform',
     });
   });

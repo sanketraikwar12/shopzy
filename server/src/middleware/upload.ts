@@ -1,35 +1,30 @@
 import fs from 'fs';
 import path from 'path';
-import { randomUUID } from 'crypto';
 import multer from 'multer';
 import { env } from '../config/env';
 import { ApiError } from '../utils/ApiError';
+import { removeCloudinaryFile } from '../services/media-storage.service';
+import { logger } from '../config/logger';
 
 const uploadRoot = path.resolve(process.cwd(), env.UPLOAD_DIR);
-if (!fs.existsSync(uploadRoot)) fs.mkdirSync(uploadRoot, { recursive: true });
+if (env.STORAGE_DRIVER === 'local' && !fs.existsSync(uploadRoot)) fs.mkdirSync(uploadRoot, { recursive: true });
 
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
 const ALLOWED_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.avif']);
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadRoot),
-  filename: (_req, file, cb) => {
-    // Never trust the client filename — generate our own (path traversal, A08).
-    const ext = path.extname(file.originalname).toLowerCase();
-    cb(null, `${Date.now()}-${randomUUID()}${ALLOWED_EXT.has(ext) ? ext : '.jpg'}`);
-  },
-});
-
 export const imageUpload = multer({
-  storage,
+  // Nothing enters the public upload directory until decoded and re-encoded.
+  storage: multer.memoryStorage(),
   limits: {
     fileSize: env.MAX_UPLOAD_MB * 1024 * 1024,
     files: 10,
+    fields: 0,
+    parts: 10,
   },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (!ALLOWED_MIME.has(file.mimetype) || !ALLOWED_EXT.has(ext)) {
-      cb(ApiError.badRequest('Only JPEG, PNG, WebP or AVIF images up to 5MB are allowed'));
+      cb(ApiError.badRequest(`Only JPEG, PNG, WebP or AVIF images up to ${env.MAX_UPLOAD_MB}MB are allowed`));
       return;
     }
     cb(null, true);
@@ -49,9 +44,12 @@ const PUBLIC_PREFIX = '/static/uploads/';
  * our own local uploads (e.g. a seeded or CDN URL) and never throws.
  */
 export async function removeStoredFile(url: string): Promise<void> {
+  if (url.startsWith('https://res.cloudinary.com/')) {
+    try { await removeCloudinaryFile(url); } catch { logger.warn('Stored image cleanup failed; retry cleanup from the media provider console'); }
+    return;
+  }
   if (!url.startsWith(PUBLIC_PREFIX)) return;
 
-  // basename() so a crafted URL can never escape the upload directory (A01/A08).
   const filename = path.basename(url.slice(PUBLIC_PREFIX.length));
   if (!filename || filename === '.' || filename === '..') return;
 

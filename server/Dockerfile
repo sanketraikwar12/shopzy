@@ -18,7 +18,7 @@ FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json ./server/
-RUN npm ci --workspace=server --include-workspace-root --omit=dev --omit=optional \
+RUN npm ci --workspace=server --include-workspace-root --omit=dev \
     && npm cache clean --force
 
 
@@ -46,7 +46,7 @@ USER node
 EXPOSE 4000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
-  CMD curl -fsS http://localhost:4000/api/v1/health || exit 1
+  CMD curl -fsS "http://localhost:${PORT:-4000}${API_PREFIX:-/api/v1}/health" || exit 1
 
 ENTRYPOINT ["dumb-init", "--"]
 CMD ["node", "dist/index.js"]

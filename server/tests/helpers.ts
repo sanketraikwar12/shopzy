@@ -77,7 +77,7 @@ interface ShopOptions {
   slug?: string;
   category?: string;
   coordinates?: [number, number];
-  items?: Array<{ name: string; price: number; isAvailable?: boolean }>;
+  items?: Array<{ name: string; price: number; isAvailable?: boolean; catalogId?: string; priceConfirmedAt?: Date }>;
   rating?: number;
   verification?: 'pending' | 'under_review' | 'verified' | 'rejected';
   alwaysOpen?: boolean;

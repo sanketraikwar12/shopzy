@@ -1,4 +1,7 @@
 import mongoose from 'mongoose';
+import { demoCatalogId } from '../catalog';
+import { PriceReport } from '../models/PriceReport';
+import { AuthState } from '../models/AuthState';
 import { connectDatabase, disconnectDatabase } from '../config/db';
 import { env } from '../config/env';
 import { logger } from '../config/logger';
@@ -16,6 +19,8 @@ async function wipe() {
     Review.deleteMany({}),
     Category.deleteMany({}),
     AnalyticsEvent.deleteMany({}),
+    PriceReport.deleteMany({}),
+    AuthState.deleteMany({}),
   ]);
   console.log('  ✓ Cleared existing collections');
 }
@@ -114,7 +119,15 @@ async function seedShops(owners: Array<{ _id: mongoose.Types.ObjectId }>, adminI
       },
       media: { photos: [], videos: [] },
       businessHours: s.hours,
-      pricing: { currency: 'INR', items: s.items.map((it) => ({ ...it, isAvailable: true })) },
+      pricing: {
+        currency: 'INR',
+        items: s.items.map((it) => ({
+          ...it,
+          catalogId: demoCatalogId(it.name, s.category),
+          isAvailable: true,
+          ...(s.verification === 'verified' ? { priceConfirmedAt: new Date() } : {}),
+        })),
+      },
       features: s.features,
       offers: (s.offers ?? []).map((o) => ({
         ...o,
@@ -297,8 +310,16 @@ export async function seedDatabase({ quiet = false } = {}) {
 async function runCli() {
   await connectDatabase();
 
-  if (env.NODE_ENV === 'production' && !process.argv.includes('--force')) {
-    console.error('Refusing to seed a production database without --force');
+  // The seed WIPES every collection and creates accounts whose demo passwords
+  // are printed on screen. In production that is never routine: require both
+  // --force and an explicit opt-in so a copy-pasted command cannot erase a
+  // live database. First administrators come from `npm run create-admin`.
+  if (env.NODE_ENV === 'production' && (!process.argv.includes('--force') || process.env.SEED_ALLOW_DEMO_DATA !== 'true')) {
+    console.error(
+      'Refusing to seed demo data into production: the seed deletes all users, shops and reviews.\n' +
+        'Create the first administrator with `npm run create-admin` instead.\n' +
+        'If demo data is genuinely intended, set SEED_ALLOW_DEMO_DATA=true and pass --force.',
+    );
     process.exit(1);
   }
 

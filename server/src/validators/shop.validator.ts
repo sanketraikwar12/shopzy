@@ -9,6 +9,11 @@ const dayScheduleSchema = z.object({
 });
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
+const timezoneSchema = z.string().min(1).max(60).refine((value) => {
+  try { new Intl.DateTimeFormat('en', { timeZone: value }); return true; } catch { return false; }
+}, 'Use a valid IANA timezone');
+const dayUpdateSchema = dayScheduleSchema.partial().extend({ isOpen: z.boolean().optional() });
+const scheduleUpdateSchema = z.object(Object.fromEntries(DAYS.map((day) => [day, dayUpdateSchema.optional()])) as Record<(typeof DAYS)[number], z.ZodOptional<typeof dayUpdateSchema>>);
 
 const scheduleSchema = z.object(
   Object.fromEntries(DAYS.map((d) => [d, dayScheduleSchema.optional()])) as Record<
@@ -18,6 +23,8 @@ const scheduleSchema = z.object(
 );
 
 const priceItemSchema = z.object({
+  id: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  catalogId: z.string().trim().max(80).optional(),
   name: z.string().trim().min(1).max(120),
   description: z.string().max(500).optional(),
   price: z.coerce.number().min(0).max(10_000_000),
@@ -78,7 +85,7 @@ export const createShopSchema = z.object({
 
   businessHours: z
     .object({
-      timezone: z.string().max(60).default('Asia/Kolkata'),
+      timezone: timezoneSchema.default('Asia/Kolkata'),
       schedule: scheduleSchema.optional(),
     })
     .optional(),
@@ -101,7 +108,15 @@ export const createShopSchema = z.object({
     .optional(),
 });
 
-export const updateShopSchema = createShopSchema.partial().refine(
+// Zod 4 applies nested defaults even inside optional fields. A PATCH must only
+// change supplied fields, never clear prices, offers or tags through defaults.
+export const updateShopSchema = createShopSchema.partial().extend({
+  tags: createShopSchema.shape.tags.removeDefault().optional(),
+  currency: createShopSchema.shape.currency.removeDefault().optional(),
+  items: createShopSchema.shape.items.removeDefault().optional(),
+  offers: createShopSchema.shape.offers.removeDefault().optional(),
+  businessHours: z.object({ timezone: timezoneSchema.optional(), schedule: scheduleUpdateSchema.optional() }).optional(),
+}).refine(
   (v) => (v.lat === undefined) === (v.lng === undefined),
   {
     message: 'lat and lng must be provided together',
@@ -153,6 +168,7 @@ export const autocompleteQuery = z.object({
 
 export const priceComparisonQuery = z
   .object({
+    catalogId: z.string().trim().max(80).optional(),
     item: z.string().trim().min(2, 'Enter at least 2 characters').max(80),
     lat: latitude.optional(),
     lng: longitude.optional(),
@@ -179,6 +195,11 @@ export const trackEventSchema = z.object({
   position: z.coerce.number().int().min(0).optional(),
 });
 
+export const shopDetailQuery = z.object({ lat: latitude.optional(), lng: longitude.optional() }).refine(
+  (value) => (value.lat === undefined) === (value.lng === undefined),
+  { message: 'lat and lng must be provided together', path: ['lat'] },
+);
+
 /** DELETE /shops/:id/images?url=… — the photo URL to remove. */
 export const deleteImageQuery = z.object({
   url: z.string().trim().min(1, 'An image url is required').max(500),
@@ -195,7 +216,13 @@ export const verifyShopSchema = z
   });
 
 export const offerInputSchema = offerSchema;
+export const priceReportSchema = z.object({
+  itemId: z.string().regex(/^[a-f\d]{24}$/i),
+  reason: z.string().trim().min(5).max(500),
+  observedPrice: z.coerce.number().min(0).max(10_000_000).optional(),
+});
 export const priceItemInputSchema = priceItemSchema;
 
 export type CreateShopInput = z.infer<typeof createShopSchema>;
+export type UpdateShopInput = z.infer<typeof updateShopSchema>;
 export type SearchShopsQuery = z.infer<typeof searchShopsQuery>;

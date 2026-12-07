@@ -6,6 +6,8 @@ export type DiscountType = 'percentage' | 'fixed' | 'buy_one_get_one';
 
 export interface IPriceItem {
   _id?: Types.ObjectId;
+  catalogId?: string;
+  priceConfirmedAt?: Date;
   name: string;
   description?: string;
   price: number;
@@ -37,6 +39,8 @@ export interface IShop extends Document {
   _id: Types.ObjectId;
   ownerId: Types.ObjectId;
   slug: string;
+  /** Slugs retired by a rename; old links must keep resolving. */
+  previousSlugs: string[];
   basicInfo: {
     name: string;
     description?: string;
@@ -126,6 +130,8 @@ const dayScheduleSchema = new Schema(
 );
 
 const priceItemSchema = new Schema<IPriceItem>({
+  catalogId: { type: String, maxlength: 80 },
+  priceConfirmedAt: Date,
   name: { type: String, required: true, trim: true, maxlength: 120 },
   description: { type: String, maxlength: 500 },
   price: { type: Number, required: true, min: 0, max: 10_000_000 },
@@ -159,6 +165,9 @@ const shopSchema = new Schema<IShop>(
   {
     ownerId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    // Kept so a shared link or a Google result for an old name still lands on
+    // the shop instead of a 404 after a rename.
+    previousSlugs: { type: [String], default: [] },
 
     basicInfo: {
       name: { type: String, required: [true, 'Shop name is required'], trim: true, maxlength: 120 },
@@ -325,10 +334,24 @@ const shopSchema = new Schema<IShop>(
 // --- Indexes (spec §4.2) -----------------------------------------------------
 shopSchema.index({ location: '2dsphere' });
 shopSchema.index(
-  { 'basicInfo.name': 'text', 'basicInfo.description': 'text', 'basicInfo.tags': 'text', 'pricing.items.name': 'text' },
+  {
+    'basicInfo.name': 'text',
+    'basicInfo.description': 'text',
+    'basicInfo.tags': 'text',
+    'basicInfo.category': 'text',
+    'basicInfo.subCategory': 'text',
+    'pricing.items.name': 'text',
+  },
   {
     name: 'shop_text_search',
-    weights: { 'basicInfo.name': 10, 'basicInfo.tags': 5, 'pricing.items.name': 4, 'basicInfo.description': 1 },
+    weights: {
+      'basicInfo.name': 10,
+      'basicInfo.tags': 5,
+      'pricing.items.name': 4,
+      'basicInfo.category': 3,
+      'basicInfo.subCategory': 2,
+      'basicInfo.description': 1,
+    },
   },
 );
 shopSchema.index({ 'basicInfo.category': 1, 'location.city': 1, isActive: 1 });
@@ -336,7 +359,9 @@ shopSchema.index({ 'location.city': 1, 'basicInfo.category': 1, 'verification.st
 shopSchema.index({ 'ratings.average': -1, 'ratings.total': -1 });
 shopSchema.index({ isFeatured: -1, 'ratings.average': -1 });
 shopSchema.index({ 'pricing.items.name': 1 });
+shopSchema.index({ 'pricing.items.catalogId': 1, isActive: 1, 'verification.status': 1 });
 shopSchema.index({ createdAt: -1 });
+shopSchema.index({ previousSlugs: 1 });
 
 /** Keep priceRange in sync so search can filter/sort on a single indexed field. */
 shopSchema.pre('save', function syncPriceRange(next) {

@@ -8,6 +8,7 @@ export interface AccessTokenPayload {
   role: UserRole;
   email: string;
   type: 'access';
+  sid: string;
   /**
    * Password epoch: `passwordChangedAt` in ms, or 0 if never changed.
    *
@@ -24,6 +25,7 @@ export interface RefreshTokenPayload {
   sub: string;
   jti: string;
   type: 'refresh';
+  sid: string;
   /** Password epoch; see AccessTokenPayload.pwc. */
   pwc: number;
   iat?: number;
@@ -39,12 +41,14 @@ export function signAccessToken(user: {
   role: UserRole;
   email: string;
   passwordChangedAt?: Date | null;
+  sessionId: string;
 }): string {
   const payload: AccessTokenPayload = {
     sub: user.id,
     role: user.role,
     email: user.email,
     type: 'access',
+    sid: user.sessionId,
     pwc: passwordEpoch(user),
   };
   return jwt.sign(payload, env.JWT_ACCESS_SECRET, {
@@ -54,9 +58,9 @@ export function signAccessToken(user: {
   } as SignOptions);
 }
 
-export function signRefreshToken(userId: string, pwc = 0): { token: string; jti: string } {
+export function signRefreshToken(userId: string, pwc: number, sid: string): { token: string; jti: string } {
   const jti = randomUUID();
-  const payload: RefreshTokenPayload = { sub: userId, jti, type: 'refresh', pwc };
+  const payload: RefreshTokenPayload = { sub: userId, jti, type: 'refresh', pwc, sid };
   const token = jwt.sign(payload, env.JWT_REFRESH_SECRET, {
     expiresIn: env.JWT_REFRESH_TTL,
     issuer: 'shopzy',
@@ -69,8 +73,9 @@ export function verifyAccessToken(token: string): AccessTokenPayload {
   const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET, {
     issuer: 'shopzy',
     audience: 'shopzy-client',
+    algorithms: ['HS256'],
   }) as AccessTokenPayload;
-  if (decoded.type !== 'access') throw new jwt.JsonWebTokenError('Wrong token type');
+  if (decoded.type !== 'access' || !validClaims(decoded)) throw new jwt.JsonWebTokenError('Invalid access token claims');
   return decoded;
 }
 
@@ -78,12 +83,17 @@ export function verifyRefreshToken(token: string): RefreshTokenPayload {
   const decoded = jwt.verify(token, env.JWT_REFRESH_SECRET, {
     issuer: 'shopzy',
     audience: 'shopzy-client',
+    algorithms: ['HS256'],
   }) as RefreshTokenPayload;
-  if (decoded.type !== 'refresh') throw new jwt.JsonWebTokenError('Wrong token type');
+  if (decoded.type !== 'refresh' || !validClaims(decoded) || typeof decoded.jti !== 'string' || !/^[a-f\d-]{36}$/i.test(decoded.jti)) throw new jwt.JsonWebTokenError('Invalid refresh token claims');
   return decoded;
 }
 
-/** Seconds until a refresh token expires — used as the blacklist TTL. */
+function validClaims(value: AccessTokenPayload | RefreshTokenPayload): boolean {
+  return /^[a-f\d]{24}$/i.test(value.sub ?? '') && typeof value.sid === 'string' && /^[a-f\d-]{36}$/i.test(value.sid) && Number.isSafeInteger(value.pwc) && value.pwc >= 0;
+}
+
+/** Seconds until a refresh token expires. */
 export function refreshTtlSeconds(): number {
   const ttl = env.JWT_REFRESH_TTL;
   const match = /^(\d+)([smhd])$/.exec(ttl);

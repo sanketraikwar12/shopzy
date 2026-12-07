@@ -44,6 +44,7 @@ export interface IUser extends Document {
   isVerified: boolean;
   isPhoneVerified: boolean;
   isActive: boolean;
+  deletedAt?: Date;
   lastLoginAt?: Date;
   /** Set on every password change; invalidates refresh tokens issued earlier. */
   passwordChangedAt?: Date;
@@ -143,6 +144,7 @@ const userSchema = new Schema<IUser>(
     isVerified: { type: Boolean, default: false },
     isPhoneVerified: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
+    deletedAt: Date,
     lastLoginAt: Date,
     passwordChangedAt: Date,
   },
@@ -168,6 +170,7 @@ userSchema.index({ createdAt: -1 });
 
 userSchema.pre('save', async function hashPassword(next) {
   if (!this.isModified('passwordHash')) return next();
+  if (Buffer.byteLength(this.passwordHash, 'utf8') > 72) return next(new Error('Password exceeds bcrypt byte limit'));
   this.passwordHash = await bcrypt.hash(this.passwordHash, env.BCRYPT_ROUNDS);
   // Tokens carry this timestamp and are checked against it on every request,
   // so changing a password signs every existing session out.
@@ -176,6 +179,7 @@ userSchema.pre('save', async function hashPassword(next) {
 });
 
 userSchema.methods.comparePassword = function comparePassword(candidate: string): Promise<boolean> {
+  if (Buffer.byteLength(candidate, 'utf8') > 72) return Promise.resolve(false);
   return bcrypt.compare(candidate, this.passwordHash);
 };
 

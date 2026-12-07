@@ -40,8 +40,19 @@ const schema = z.object({
 
   OTP_TTL_SECONDS: num(300),
   OTP_MAX_ATTEMPTS: num(3),
+  SMS_PROVIDER: z.enum(['development', 'twilio']).default('development'),
+  TWILIO_ACCOUNT_SID: str(''),
+  TWILIO_AUTH_TOKEN: str(''),
+  TWILIO_FROM: str(''),
+  EMAIL_PROVIDER: z.enum(['development', 'resend']).default('development'),
+  RESEND_API_KEY: str(''),
+  EMAIL_FROM: str(''),
+  APP_URL: z.string().url().default('http://localhost:5173'),
 
-  STORAGE_DRIVER: str('local'),
+  STORAGE_DRIVER: z.enum(['local', 'cloudinary']).default('local'),
+  CLOUDINARY_CLOUD_NAME: z.string().regex(/^[a-zA-Z0-9_-]*$/).default(''),
+  CLOUDINARY_API_KEY: str(''),
+  CLOUDINARY_API_SECRET: str(''),
   UPLOAD_DIR: str('uploads'),
   MAX_UPLOAD_MB: num(5),
 
@@ -53,6 +64,13 @@ const schema = z.object({
   SEED_ADMIN_PASSWORD: str('Admin@1234'),
 
   TRUST_PROXY: bool(false),
+
+  // Set to true *only* for a single-replica deployment that intentionally runs
+  // without Redis. Rate limits and idempotency locks then live in process memory
+  // and reset on restart; multi-replica setups must set REDIS_URL.
+  SINGLE_INSTANCE: bool(false),
+  METRICS_TOKEN: str(''),
+  ERROR_WEBHOOK_URL: str(''),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -68,6 +86,21 @@ export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
 export const isDev = env.NODE_ENV === 'development';
 
+const missingProviderSettings: string[] = [];
+if (env.SMS_PROVIDER === 'twilio') {
+  for (const name of ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM'] as const) if (!env[name]) missingProviderSettings.push(name);
+}
+if (env.EMAIL_PROVIDER === 'resend') {
+  for (const name of ['RESEND_API_KEY', 'EMAIL_FROM'] as const) if (!env[name]) missingProviderSettings.push(name);
+}
+if (env.STORAGE_DRIVER === 'cloudinary') {
+  for (const name of ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'] as const) if (!env[name]) missingProviderSettings.push(name);
+}
+if (missingProviderSettings.length) {
+  console.error(`Missing provider configuration: ${missingProviderSettings.join(', ')}`);
+  process.exit(1);
+}
+
 if (isProd) {
   const fatal: string[] = [];
 
@@ -76,6 +109,8 @@ if (isProd) {
     'dev-refresh-secret-please-change-me-32-chars',
     'change-me-access-secret-min-32-characters-long',
     'change-me-refresh-secret-min-32-characters-long',
+    'local-dev-access-secret-change-me-32chars',
+    'local-dev-refresh-secret-change-me-32chars',
   ];
 
   // Length matters as much as novelty: a short but custom secret is brute
@@ -98,6 +133,9 @@ if (isProd) {
   }
 
   if (!env.MONGODB_URI) fatal.push('MONGODB_URI is required in production.');
+  if ((env.SMS_PROVIDER === 'twilio' || env.EMAIL_PROVIDER === 'resend') && !env.APP_URL.startsWith('https://')) {
+    fatal.push('APP_URL must use HTTPS for production reset links.');
+  }
 
   // Low round counts are legitimate in tests (speed) but not in production.
   if (env.BCRYPT_ROUNDS < 10) {
@@ -106,6 +144,18 @@ if (isProd) {
 
   if (env.CLIENT_ORIGIN.split(',').some((o) => o.trim() === '*')) {
     fatal.push('CLIENT_ORIGIN cannot be "*" when credentials are allowed.');
+  }
+
+  // Without Redis, rate limits and idempotency locks are per-process. That is
+  // only safe when the operator has explicitly confirmed a single replica.
+  if (!env.REDIS_URL && !env.SINGLE_INSTANCE) {
+    fatal.push(
+      'REDIS_URL is required in production so rate limits and idempotency locks are shared across replicas. ' +
+        'Set SINGLE_INSTANCE=true to explicitly run one replica without Redis.',
+    );
+  }
+  if (env.REDIS_URL && env.SINGLE_INSTANCE) {
+    console.warn('WARNING: SINGLE_INSTANCE=true is set while REDIS_URL is configured; REDIS_URL wins.');
   }
 
   if (fatal.length) {

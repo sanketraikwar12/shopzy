@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
-import { isProd, isTest } from '../config/env';
+import { env, isProd } from '../config/env';
 
 const CSRF_COOKIE = '_csrf';
 const CSRF_HEADER = 'x-csrf-token';
@@ -23,6 +23,14 @@ const CSRF_HEADER = 'x-csrf-token';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+/** Constant-time comparison so token checks do not leak through timing. */
+function tokensMatch(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
 /**
  * Auth routes that are called *before* the user has a session. These cannot
  * have a CSRF cookie yet, so we exempt them. Every one of these either creates
@@ -40,19 +48,22 @@ const EXEMPT_PATHS = new Set([
 
 function isExempt(req: Request): boolean {
   // Strip the API prefix so we compare against the logical route.
-  const path = req.path.replace(/^\/api\/v1/, '');
+  const path = req.path.startsWith(env.API_PREFIX + '/') ? req.path.slice(env.API_PREFIX.length) : req.path;
   return EXEMPT_PATHS.has(path);
 }
 
 export function csrfProtection(req: Request, res: Response, next: NextFunction) {
-  if (isTest) return next();
   if (SAFE_METHODS.has(req.method)) return next();
   if (isExempt(req)) return next();
+
+  // CSRF protects ambient browser credentials. Requests carrying only explicit
+  // bearer/body tokens cannot borrow a victim's session from cookies.
+  if (!req.cookies?.accessToken && !req.cookies?.refreshToken) return next();
 
   const cookieToken = req.cookies?.[CSRF_COOKIE] as string | undefined;
   const headerToken = req.headers[CSRF_HEADER] as string | undefined;
 
-  if (!cookieToken || !headerToken || cookieToken !== headerToken) {
+  if (!cookieToken || !headerToken || !tokensMatch(cookieToken, headerToken)) {
     res.status(403).json({
       success: false,
       error: { code: 'CSRF_INVALID', message: 'CSRF token missing or mismatched' },

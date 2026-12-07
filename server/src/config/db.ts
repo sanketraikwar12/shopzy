@@ -40,7 +40,13 @@ export async function connectDatabase(): Promise<typeof mongoose> {
   });
 
   // Build indexes eagerly in dev/test; in production this is a migration step.
-  if (!isProd) await mongoose.connection.syncIndexes?.().catch(() => undefined);
+  // A failed sync leaves queries that depend on an index (e.g. $geoNear needs
+  // the 2dsphere index) failing at request time, so surface it loudly instead.
+  if (!isProd) {
+    await mongoose.connection.syncIndexes?.().catch((err: Error) => {
+      logger.error('Index sync failed — geo/text queries may error until fixed', { err: err.message });
+    });
+  }
 
   return mongoose;
 }

@@ -233,7 +233,7 @@ export const listUsers = asyncHandler(async (req: Request, res: Response) => {
 export const setUserStatus = asyncHandler(async (req: Request, res: Response) => {
   if (req.params.id === req.user!.id) throw ApiError.badRequest('You cannot change your own account status');
 
-  const target = await User.findById(req.params.id).select('role isActive email');
+  const target = await User.findById(req.params.id).select('role isActive email deletedAt passwordChangedAt');
   if (!target) throw ApiError.notFound('User not found');
 
   // Only a super_admin may act on another admin.
@@ -243,7 +243,12 @@ export const setUserStatus = asyncHandler(async (req: Request, res: Response) =>
 
   const wasActive = target.isActive;
 
+  if (req.body.isActive && (target.deletedAt || target.email === `deleted-${target._id}@deleted.shopzy.in`)) {
+    throw ApiError.badRequest('Deleted accounts cannot be reactivated');
+  }
+
   target.isActive = Boolean(req.body.isActive);
+  if (!target.isActive) target.passwordChangedAt = new Date(Math.max(Date.now(), (target.passwordChangedAt?.getTime() ?? 0) + 1));
   await target.save({ validateBeforeSave: false });
 
   logger.warn('User status changed', { userId: req.params.id, isActive: target.isActive, by: req.user!.id });
@@ -307,7 +312,7 @@ export const moderateReview = asyncHandler(async (req: Request, res: Response) =
   // actually was rather than assuming the flag flipped.
   const previous = await Review.findByIdAndUpdate(
     req.params.id,
-    { $set: { isActive: Boolean(req.body.isActive) } },
+    { $set: { isActive: Boolean(req.body.isActive), isModerated: !req.body.isActive } },
     { new: false },
   );
   if (!previous) throw ApiError.notFound('Review not found');
@@ -330,7 +335,8 @@ export const moderateReview = asyncHandler(async (req: Request, res: Response) =
   return ok(res, { id: String(previous._id), isActive });
 });
 
-export const listAuditLog = asyncHandler(async (req: Request, res: Response) => {  const { page, limit, action, actorId } = req.query as unknown as {
+export const listAuditLog = asyncHandler(async (req: Request, res: Response) => {
+  const { page, limit, action, actorId } = req.query as unknown as {
     page: number;
     limit: number;
     action?: string;

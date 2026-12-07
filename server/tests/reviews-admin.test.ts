@@ -1,6 +1,7 @@
+import { beforeEach, describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { Review, Shop } from '../src/models';
-import { API, auth, clearCache, createUser, createUserAndSignIn, getApp, seedShop } from './helpers';
+import { API, auth, clearCache, createUser, createUserAndSignIn, getApp, seedShop, STRONG_PASSWORD } from './helpers';
 
 beforeEach(clearCache);
 
@@ -20,7 +21,7 @@ describe('reviews', () => {
     const fresh = await Shop.findById(shop._id).lean();
     expect(fresh!.ratings.average).toBe(5);
     expect(fresh!.ratings.total).toBe(1);
-    expect(fresh!.ratings.breakdown['5' as unknown as keyof typeof fresh.ratings.breakdown]).toBe(1);
+    expect(fresh!.ratings.breakdown['5']).toBe(1);
   });
 
   it('averages multiple ratings correctly', async () => {
@@ -290,7 +291,7 @@ describe('DPDP data rights', () => {
     const shop = await seedShop(String(owner._id), { slug: 'erasure-shop' });
 
     await request(getApp()).post(`${API}/shops/${shop._id}/reviews`).set(auth(token)).send({ rating: 4 });
-    const res = await request(getApp()).delete(`${API}/me/account`).set(auth(token));
+    const res = await request(getApp()).delete(`${API}/me/account`).set(auth(token)).send({ password: STRONG_PASSWORD });
     expect(res.status).toBe(200);
 
     const reviews = await Review.find({ userId: customer._id }).lean();

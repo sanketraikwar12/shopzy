@@ -1,5 +1,7 @@
 import type { Request, Response } from 'express';
 import { Review } from '../models/Review';
+import { Shop } from '../models/Shop';
+import { ApiError } from '../utils/ApiError';
 import { asyncHandler } from '../utils/asyncHandler';
 import { buildPageMeta, created, ok } from '../utils/response';
 import { isAdmin } from '../middleware/auth';
@@ -14,6 +16,8 @@ const SORTS: Record<string, Record<string, 1 | -1>> = {
 };
 
 export const listForShop = asyncHandler(async (req: Request, res: Response) => {
+  const shop = await Shop.findOne({ _id: req.params.id, isActive: true }).select('ownerId verification.status').lean();
+  if (!shop || (shop.verification.status !== 'verified' && String(shop.ownerId) !== req.user?.id && !isAdmin(req.user))) throw ApiError.notFound('Shop not found');
   const { page, limit, rating, sort, withPhotos } = req.query as unknown as {
     page: number;
     limit: number;

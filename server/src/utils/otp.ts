@@ -1,16 +1,13 @@
 import crypto from 'crypto';
 import { env, isProd } from '../config/env';
 import { logger } from '../config/logger';
-import { cache } from './cache';
+import { AuthState } from '../models/AuthState';
+import { User } from '../models/User';
+import { passwordEpoch } from './token';
 import { ApiError } from './ApiError';
+import { sendSms } from '../services/delivery.service';
 
-interface OtpRecord {
-  hash: string;
-  attempts: number;
-  createdAt: number;
-}
-
-const key = (purpose: string, identity: string) => `otp:${purpose}:${identity}`;
+export const otpStateId = (purpose: string, identity: string) => `otp:${crypto.createHmac('sha256', env.JWT_ACCESS_SECRET).update(`${purpose}:${identity}`).digest('hex')}`;
 
 function hashCode(code: string, identity: string): string {
   return crypto.createHmac('sha256', env.JWT_ACCESS_SECRET).update(`${identity}:${code}`).digest('hex');
@@ -28,38 +25,51 @@ function generateCode(): string {
  */
 export async function issueOtp(purpose: string, identity: string): Promise<{ devCode?: string; expiresIn: number }> {
   const code = generateCode();
-  const record: OtpRecord = { hash: hashCode(code, identity), attempts: 0, createdAt: Date.now() };
-  await cache.set(key(purpose, identity), record, env.OTP_TTL_SECONDS);
-
-  // Replace with Twilio / MSG91 dispatch in production.
-  logger.info('OTP issued', { purpose, identity: identity.replace(/\d(?=\d{4})/g, '*') });
-  if (!isProd) logger.warn(`DEV OTP for ${identity}: ${code}`);
-
-  return { expiresIn: env.OTP_TTL_SECONDS, ...(isProd ? {} : { devCode: code }) };
-}
-
-export async function verifyOtp(purpose: string, identity: string, code: string): Promise<void> {
-  const cacheKey = key(purpose, identity);
-  const record = await cache.get<OtpRecord>(cacheKey);
-  if (!record) throw ApiError.badRequest('OTP expired or was never requested. Please request a new code.');
-
-  if (record.attempts >= env.OTP_MAX_ATTEMPTS) {
-    await cache.del(cacheKey);
-    throw ApiError.tooMany('Too many incorrect attempts. Please request a new code.');
+  const id = otpStateId(purpose, identity);
+  const version = crypto.randomUUID();
+  const user = await User.findOne({ phone: identity, isActive: true }).select('_id passwordChangedAt').lean();
+  const now = new Date();
+  try {
+    await AuthState.findOneAndUpdate(
+      { _id: id, createdAt: { $lte: new Date(now.getTime() - 60_000) } },
+      { $set: { kind: 'otp', codeHash: hashCode(code, identity), attempts: 0, version, userId: user?._id, epoch: passwordEpoch(user ?? {}), createdAt: now, expiresAt: new Date(now.getTime() + env.OTP_TTL_SECONDS * 1000) } },
+      { upsert: true, new: true },
+    );
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) throw ApiError.tooMany('Please wait a minute before requesting another code.');
+    throw error;
   }
 
-  const expected = Buffer.from(record.hash);
+  try {
+    await sendSms(identity, `Your SHOPZY verification code is ${code}. It expires in ${Math.ceil(env.OTP_TTL_SECONDS / 60)} minutes. Do not share this code.`);
+  } catch (error) {
+    await AuthState.deleteOne({ _id: id, version });
+    throw error;
+  }
+  logger.info('OTP issued', { purpose, identity: identity.replace(/\d(?=\d{4})/g, '*') });
+
+  return { expiresIn: env.OTP_TTL_SECONDS, ...(!isProd && env.SMS_PROVIDER === 'development' ? { devCode: code } : {}) };
+}
+
+export async function verifyOtp(purpose: string, identity: string, code: string) {
+  const id = otpStateId(purpose, identity);
+  // Reserve an attempt atomically before comparing. Parallel guesses cannot all
+  // read the same counter and overwrite one another's increments.
+  const record = await AuthState.findOneAndUpdate(
+    { _id: id, kind: 'otp', expiresAt: { $gt: new Date() }, attempts: { $lt: env.OTP_MAX_ATTEMPTS } },
+    { $inc: { attempts: 1 } }, { new: true },
+  );
+  if (!record) throw ApiError.badRequest('Code expired, already used, or attempt limit reached. Please request a new code.');
+
+  const expected = Buffer.from(record.codeHash!);
   const actual = Buffer.from(hashCode(code, identity));
   const matches = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 
   if (!matches) {
-    const remainingTtl = Math.max(
-      1,
-      env.OTP_TTL_SECONDS - Math.floor((Date.now() - record.createdAt) / 1000),
-    );
-    await cache.set(cacheKey, { ...record, attempts: record.attempts + 1 }, remainingTtl);
     throw ApiError.badRequest('Incorrect OTP');
   }
 
-  await cache.del(cacheKey);
+  const consumed = await AuthState.findOneAndDelete({ _id: id, version: record.version, expiresAt: { $gt: new Date() } });
+  if (!consumed) throw ApiError.badRequest('Code already used. Please request a new code.');
+  return { userId: consumed.userId, epoch: consumed.epoch };
 }

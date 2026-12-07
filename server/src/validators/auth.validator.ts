@@ -11,12 +11,12 @@ export const registerSchema = z.object({
 });
 
 export const loginSchema = z.object({
-  identifier: z.string().trim().min(3, 'Enter your email or phone number'),
-  password: z.string().min(1, 'Password is required'),
+  identifier: z.string().trim().min(3, 'Enter your email or phone number').max(254),
+  password: z.string().min(1, 'Password is required').max(128),
 });
 
 export const refreshSchema = z.object({
-  refreshToken: z.string().min(10).optional(),
+  refreshToken: z.string().min(10).max(2048).optional(),
 });
 
 export const requestOtpSchema = z.object({
@@ -31,16 +31,16 @@ export const verifyOtpSchema = z.object({
 });
 
 export const forgotPasswordSchema = z.object({
-  identifier: z.string().trim().min(3),
+  identifier: z.string().trim().min(3).max(254),
 });
 
 export const resetPasswordSchema = z.object({
-  token: z.string().min(10),
+  token: z.string().regex(/^[a-f\d]{64}$/),
   password,
 });
 
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1),
+  currentPassword: z.string().min(1).max(128),
   newPassword: password,
 });
 

@@ -1,13 +1,15 @@
 import mongoose from 'mongoose';
+import { findCatalog } from '../catalog';
 import { Category } from '../models/Category';
-import { Shop, type IShop } from '../models/Shop';
+import { Shop, type IShop, type IPriceItem } from '../models/Shop';
 import { AnalyticsEvent, type AnalyticsEventType } from '../models/AnalyticsEvent';
+import { enqueueAnalyticsEvent } from './analytics';
 import { ApiError } from '../utils/ApiError';
 import { cache } from '../utils/cache';
 import { buildUniqueSlug } from '../utils/slug';
 import { logger } from '../config/logger';
 import { invalidateSearchCaches } from './search.service';
-import type { CreateShopInput } from '../validators/shop.validator';
+import type { CreateShopInput, UpdateShopInput } from '../validators/shop.validator';
 import type { AuthUser } from '../middleware/auth';
 
 const DEFAULT_SCHEDULE = {
@@ -22,6 +24,26 @@ const DEFAULT_SCHEDULE = {
 
 const shopKey = (slug: string) => `shop:${slug}`;
 
+function prepareItems(items: CreateShopInput['items'], previous: IPriceItem[] = [], category: string) {
+  const seen = new Set<string>();
+  const ids = new Set<string>();
+  return items.map(({ id, ...item }) => {
+    const old = id ? previous.find((entry) => String(entry._id) === id) : undefined;
+    if (id && (!old || ids.has(id))) throw ApiError.badRequest('Invalid or duplicate price item id');
+    if (id) ids.add(id);
+    const catalog = item.catalogId ? findCatalog(item.catalogId) : undefined;
+    if (item.catalogId && (!catalog || catalog.category !== category)) {
+      throw ApiError.badRequest('Choose a catalog entry in this shop’s category');
+    }
+    if (catalog && seen.has(catalog.id)) throw ApiError.badRequest('Each catalog entry can appear only once per shop');
+    if (catalog) seen.add(catalog.id);
+    const name = catalog?.label ?? item.name;
+    const unit = catalog ? `${catalog.quantity} ${catalog.unit}` : item.unit;
+    const unchanged = old && old.price === item.price && old.catalogId === item.catalogId && old.name === name && old.unit === unit;
+    return { ...item, name, unit, _id: old?._id, priceConfirmedAt: unchanged ? old.priceConfirmedAt : new Date() };
+  });
+}
+
 export async function invalidateShop(slug?: string) {
   await Promise.all([
     slug ? cache.del(shopKey(slug)) : Promise.resolve(),
@@ -31,7 +53,7 @@ export async function invalidateShop(slug?: string) {
 }
 
 /** Maps the flat validated input onto the nested document shape. */
-function toDocument(input: Partial<CreateShopInput>) {
+function toDocument(input: UpdateShopInput) {
   const doc: Record<string, unknown> = {};
 
   const basicInfo: Record<string, unknown> = {};
@@ -94,6 +116,7 @@ export async function createShop(input: CreateShopInput, ownerId: string): Promi
   );
 
   const base = toDocument(input) as Record<string, any>;
+  base.pricing = { currency: input.currency, items: prepareItems(input.items, [], input.category) };
 
   const shop = await Shop.create({
     ...base,
@@ -132,12 +155,27 @@ export async function assertCanManage(shopId: string, user: AuthUser): Promise<I
   return shop;
 }
 
-export async function updateShop(shopId: string, input: Partial<CreateShopInput>, user: AuthUser): Promise<IShop> {
+export async function updateShop(shopId: string, input: UpdateShopInput, user: AuthUser): Promise<IShop> {
   const shop = await assertCanManage(shopId, user);
   const previousSlug = shop.slug;
   const previousCategory = shop.basicInfo.category;
 
   const updates = toDocument(input) as Record<string, any>;
+  if (input.items !== undefined) {
+    updates.pricing = { currency: input.currency ?? shop.pricing.currency, items: prepareItems(input.items, shop.pricing.items, input.category ?? shop.basicInfo.category) };
+  } else if (input.currency !== undefined) {
+    updates.pricing = { currency: input.currency };
+  }
+  if (input.category && input.category !== shop.basicInfo.category && input.items === undefined && shop.pricing.items.some((item) => item.catalogId)) {
+    throw ApiError.badRequest('Update or unlink catalog items when changing the shop category');
+  }
+
+  const renamed = input.name !== undefined && input.name !== shop.basicInfo.name;
+  const materialChange = renamed ||
+    (input.category !== undefined && input.category !== shop.basicInfo.category) ||
+    (input.lat !== undefined && input.lat !== shop.location.coordinates[1]) ||
+    (input.lng !== undefined && input.lng !== shop.location.coordinates[0]) ||
+    (['address', 'city', 'state', 'pincode'] as const).some((key) => input[key] !== undefined && input[key] !== shop.location[key]);
 
   // Merge nested objects rather than replacing them wholesale.
   if (updates.basicInfo) Object.assign(shop.basicInfo, updates.basicInfo);
@@ -146,22 +184,35 @@ export async function updateShop(shopId: string, input: Partial<CreateShopInput>
     Object.assign(shop.location, updates.location);
     shop.markModified('location');
   }
-  if (updates.businessHours) shop.businessHours = { ...shop.businessHours, ...updates.businessHours };
+  if (input.businessHours) {
+    if (input.businessHours.timezone !== undefined) shop.businessHours.timezone = input.businessHours.timezone;
+    for (const [day, changes] of Object.entries(input.businessHours.schedule ?? {})) {
+      if (changes) shop.businessHours.schedule[day] = { ...shop.businessHours.schedule[day], ...changes };
+    }
+    shop.markModified('businessHours');
+  }
   if (updates.pricing) shop.pricing = { ...shop.pricing, ...updates.pricing };
   if (updates.offers) shop.offers = updates.offers;
   if (updates.features) Object.assign(shop.features, updates.features);
   if (updates.media) Object.assign(shop.media, updates.media);
 
-  // Renaming regenerates the slug; the old URL stops resolving by design.
-  if (input.name && input.name !== shop.basicInfo.name) {
+  // Renaming regenerates the slug. The old one is retired, not discarded:
+  // shared links, bookmarks and indexed search results keep resolving and the
+  // SPA replaces the address with the canonical slug on first load.
+  if (renamed) {
     shop.slug = await buildUniqueSlug([input.name, shop.location.landmark ?? shop.location.city], async (candidate) =>
       Boolean(await Shop.exists({ slug: candidate, _id: { $ne: shop._id } })),
     );
+    if (shop.slug !== previousSlug) {
+      // Bounded history: a shop renamed a dozen times should not accumulate an
+      // unbounded array on every document read.
+      shop.previousSlugs = [...(shop.previousSlugs ?? []).filter((s) => s !== previousSlug), previousSlug].slice(-10);
+    }
   }
 
   // A material change re-opens verification. Compare against undefined rather
   // than truthiness: latitude 0 is a valid coordinate.
-  if (input.name !== undefined || input.lat !== undefined || input.category !== undefined) {
+  if (materialChange) {
     if (shop.verification.status === 'verified') {
       shop.verification.status = 'under_review';
       shop.markModified('verification');
@@ -186,16 +237,17 @@ export async function updateShop(shopId: string, input: Partial<CreateShopInput>
 
 export async function softDeleteShop(shopId: string, user: AuthUser): Promise<IShop> {
   const shop = await assertCanManage(shopId, user);
-  shop.isActive = false;
-  await shop.save({ validateBeforeSave: false });
+  if (!shop.isActive) return shop;
+  const deleted = await Shop.findOneAndUpdate({ _id: shopId, isActive: true }, { $set: { isActive: false } }, { new: true });
+  if (!deleted) { shop.isActive = false; return shop; }
 
-  await Category.updateOne({ slug: shop.basicInfo.category }, { $inc: { 'stats.activeShopCount': -1 } });
-  await invalidateShop(shop.slug);
+  await Category.updateOne({ slug: deleted.basicInfo.category }, { $inc: { 'stats.activeShopCount': -1 } });
+  await invalidateShop(deleted.slug);
 
   logger.info('Shop soft-deleted', { shopId, by: user.id });
 
   // Returned so the caller can audit who was affected without re-reading.
-  return shop;
+  return deleted;
 }
 
 /** Similar shops: same category, nearby, excluding the shop itself. */
@@ -229,7 +281,7 @@ export async function similarShops(shop: IShop, limit = 6) {
 export async function trackEvent(
   shopId: string,
   eventType: AnalyticsEventType,
-  meta: { userId?: string; sessionId?: string; position?: number; category?: string } = {},
+  meta: { userId?: string; sessionId?: string; position?: number; category?: string; ip?: string } = {},
 ) {
   const counterField: Record<string, string> = {
     shop_view: 'analytics.views',
@@ -242,17 +294,43 @@ export async function trackEvent(
   const field = counterField[eventType];
 
   try {
-    await Promise.all([
-      field ? Shop.updateOne({ _id: shopId }, { $inc: { [field]: 1 } }) : Promise.resolve(),
-      AnalyticsEvent.create({
-        eventType,
-        shopId,
-        userId: meta.userId,
-        sessionId: meta.sessionId,
-        position: meta.position,
-        shopCategory: meta.category,
-      }),
-    ]);
+    // The counter is awaited so it is visible immediately (the detail response
+    // and tests read it right after); the raw event is buffered and batch-written.
+    if (eventType === 'shop_view') {
+      // `views` counts every open; `uniqueViews` (shown on the owner
+      // dashboard) counts one per viewer per day. A refresher, or the same
+      // person opening the page from the same tab twice, must not inflate it.
+      const identity = meta.userId
+        ? `user:${meta.userId}`
+        : meta.sessionId
+          ? `session:${meta.sessionId}`
+          : `ip:${meta.ip ?? 'unknown'}`;
+      let firstVisitToday = true;
+      try {
+        firstVisitToday = await cache.setIfAbsent(
+          `shop:unique:${shopId}:${identity}`,
+          1,
+          24 * 60 * 60,
+        );
+      } catch (err) {
+        // Counting an extra unique is far better than dropping the view: the
+        // dashboards must keep working through a cache outage.
+        logger.warn('Unique-view dedupe unavailable; counting view', { err: (err as Error).message, shopId });
+      }
+      const increments: Record<string, number> = { 'analytics.views': 1 };
+      if (firstVisitToday) increments['analytics.uniqueViews'] = 1;
+      await Shop.updateOne({ _id: shopId }, { $inc: increments });
+    } else if (field) {
+      await Shop.updateOne({ _id: shopId }, { $inc: { [field]: 1 } });
+    }
+    enqueueAnalyticsEvent({
+      eventType,
+      shopId,
+      userId: meta.userId,
+      sessionId: meta.sessionId,
+      position: meta.position,
+      shopCategory: meta.category,
+    });
   } catch (err) {
     logger.warn('Failed to track shop event', { err: (err as Error).message, shopId, eventType });
   }

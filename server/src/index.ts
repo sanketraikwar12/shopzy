@@ -4,7 +4,9 @@ import { connectDatabase, disconnectDatabase } from './config/db';
 import { env, isProd } from './config/env';
 import { logger } from './config/logger';
 import { Shop } from './models/Shop';
+import { flushAnalytics } from './services/analytics';
 import { cache } from './utils/cache';
+import { drainBackgroundJobs } from './utils/jobs';
 
 let server: Server | undefined;
 
@@ -57,6 +59,10 @@ async function shutdown(signal: string, exitCode = 0) {
       if (!server) return resolve();
       server.close(() => resolve());
     });
+    // Let queued notifications finish and land buffered analytics before the
+    // database connection closes, otherwise those writes fail silently.
+    await drainBackgroundJobs(5_000);
+    await flushAnalytics();
     await disconnectDatabase();
     await cache.close();
     logger.info('Shutdown complete');

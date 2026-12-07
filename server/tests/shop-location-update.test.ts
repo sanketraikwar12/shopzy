@@ -1,3 +1,4 @@
+import { beforeEach, describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { Shop } from '../src/models';
 import { API, auth, clearCache, createUserAndSignIn, getApp, seedShop } from './helpers';

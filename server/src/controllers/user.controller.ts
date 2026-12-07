@@ -1,7 +1,11 @@
 import type { Request, Response } from 'express';
 import mongoose from 'mongoose';
-import { Review, Shop, User } from '../models';
-import { isTest } from '../config/env';
+import { env } from '../config/env';
+import { AnalyticsEvent, Category, Review, Shop, User } from '../models';
+import { PriceReport } from '../models/PriceReport';
+import { AuthState } from '../models/AuthState';
+import { invalidateShop } from '../services/shop.service';
+import { recalculateRatings } from '../services/review.service';
 import { clearCsrfCookie } from '../middleware/csrf';
 import { ApiError } from '../utils/ApiError';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -19,7 +23,7 @@ export const listSavedShops = asyncHandler(async (req: Request, res: Response) =
 
   if (!ids.length) return ok(res, []);
 
-  const shops = await Shop.find({ _id: { $in: ids }, isActive: true }).lean();
+  const shops = await Shop.find({ _id: { $in: ids }, isActive: true, 'verification.status': 'verified' }).lean();
   return ok(res, shops.map((s) => serializeShopCard(s)));
 });
 
@@ -27,25 +31,21 @@ export const toggleSavedShop = asyncHandler(async (req: Request, res: Response) 
   const userId = req.user!.id;
   const shopId = req.params.id;
 
-  const shop = await Shop.findOne({ _id: shopId, isActive: true }).select('_id').lean();
+  const shop = await Shop.findOne({ _id: shopId, isActive: true, 'verification.status': 'verified' }).select('_id').lean();
   if (!shop) throw ApiError.notFound('Shop not found');
 
   const objectId = new mongoose.Types.ObjectId(shopId);
 
-  // $addToSet/$pull decide server-side, so a double tap cannot save the shop
-  // twice or drive saveCount negative the way read-modify-write could.
+  const savedShops = { $ifNull: ['$savedShops', []] };
+  // Toggle atomically; each request's pre-image determines its counter delta.
   const before = await User.findOneAndUpdate(
     { _id: userId },
-    { $addToSet: { savedShops: objectId } },
+    [{ $set: { savedShops: { $cond: [{ $in: [objectId, savedShops] }, { $setDifference: [savedShops, [objectId]] }, { $concatArrays: [savedShops, [objectId]] }] } } }],
     { new: false, projection: { savedShops: 1 } },
   );
   if (!before) throw ApiError.notFound('User not found');
 
   const already = before.savedShops.some((id) => String(id) === shopId);
-
-  if (already) {
-    await User.updateOne({ _id: userId }, { $pull: { savedShops: objectId } });
-  }
 
   // Only move the counter when the set actually changed.
   await Shop.updateOne({ _id: shopId }, { $inc: { 'analytics.saveCount': already ? -1 : 1 } });
@@ -86,16 +86,17 @@ export const clearSearchHistory = asyncHandler(async (req: Request, res: Respons
 export const exportMyData = asyncHandler(async (req: Request, res: Response) => {
   const userId = req.user!.id;
 
-  const [user, reviews, shops] = await Promise.all([
+  const [user, reviews, shops, priceReports] = await Promise.all([
     User.findById(userId).lean(),
     Review.find({ userId }).lean(),
     Shop.find({ ownerId: userId }).lean(),
+    PriceReport.find({ reporterId: userId }).lean(),
   ]);
 
   if (!user) throw ApiError.notFound('User not found');
 
   res.setHeader('Content-Disposition', `attachment; filename="shopzy-data-${userId}.json"`);
-  return ok(res, { exportedAt: new Date().toISOString(), user, reviews, shops });
+  return ok(res, { exportedAt: new Date().toISOString(), user, reviews, shops, priceReports });
 });
 
 /** DPDP Act §12 — right to erasure. Soft-deletes and anonymises PII. */
@@ -104,7 +105,7 @@ export const deleteMyAccount = asyncHandler(async (req: Request, res: Response) 
 
   // --- Password confirmation gate (irreversible action) ---
   const { password } = req.body as { password?: string };
-  if (!isTest && !password) throw ApiError.badRequest('Password is required to delete your account');
+  if (!password) throw ApiError.badRequest('Password is required to delete your account');
 
   const user = await User.findById(userId).select('+passwordHash');
   if (!user) throw ApiError.notFound('User not found');
@@ -115,6 +116,10 @@ export const deleteMyAccount = asyncHandler(async (req: Request, res: Response) 
   }
 
   const anonymised = `deleted-${userId}`;
+  const reviewedShops = await Review.distinct('shopId', { userId, isActive: true });
+  // Categories whose active-shop counters this deletion must decrement, so the
+  // public category list and admin dashboard do not drift upward over time.
+  const ownedShopCategories = await Shop.find({ ownerId: userId, isActive: true }).select('basicInfo.category').lean();
 
   await Promise.all([
     User.updateOne(
@@ -129,6 +134,7 @@ export const deleteMyAccount = asyncHandler(async (req: Request, res: Response) 
           // no live account can contain a hyphen.
           phone: `9-deleted-${userId}`,
           isActive: false,
+          deletedAt: new Date(),
           profile: { firstName: 'Deleted', lastName: 'User' },
           savedShops: [],
           searchHistory: [],
@@ -139,11 +145,26 @@ export const deleteMyAccount = asyncHandler(async (req: Request, res: Response) 
       },
     ),
     Review.updateMany({ userId }, { $set: { isActive: false } }),
+    PriceReport.deleteMany({ reporterId: userId }),
+    AuthState.deleteMany({ userId }),
     Shop.updateMany({ ownerId: userId }, { $set: { isActive: false } }),
+    // Erasure must reach the analytics stream too: events carry the account id
+    // alongside IP-derived location and device data. The anonymous behavioural
+    // record is kept for aggregate counts, but the identifier linking it to a
+    // person is removed.
+    AnalyticsEvent.updateMany({ userId }, { $unset: { userId: 1 } }),
   ]);
 
+  await Promise.all(
+    ownedShopCategories.map((shop) =>
+      Category.updateOne({ slug: shop.basicInfo.category }, { $inc: { 'stats.activeShopCount': -1 } }),
+    ),
+  );
+
   await cache.delByPrefix(`user:${userId}`);
-  res.clearCookie('refreshToken', { path: '/api/v1/auth' });
+  await Promise.all(reviewedShops.map((shopId) => recalculateRatings(shopId)));
+  await invalidateShop();
+  res.clearCookie('refreshToken', { path: `${env.API_PREFIX}/auth` });
   clearCsrfCookie(res);
 
   return ok(res, { message: 'Your account and personal data have been removed' });

@@ -12,15 +12,17 @@ export const password = z
   .string()
   .min(8, 'Password must be at least 8 characters')
   .max(128, 'Password is too long')
+  .refine((v) => Buffer.byteLength(v, 'utf8') <= 72, 'Password must be at most 72 UTF-8 bytes')
   .regex(/[a-z]/, 'Password must contain a lowercase letter')
   .regex(/[A-Z]/, 'Password must contain an uppercase letter')
   .regex(/\d/, 'Password must contain a number')
   .regex(/[^A-Za-z0-9]/, 'Password must contain a special character');
 
-export const email = z.string().trim().toLowerCase().email('Please provide a valid email');
+export const email = z.string().trim().max(254).toLowerCase().email('Please provide a valid email');
 
 export const phone = z
   .string()
+  .max(30)
   .trim()
   .transform((v) => {
     let digits = v.replace(/[\s-]/g, '');

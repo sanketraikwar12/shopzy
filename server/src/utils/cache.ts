@@ -15,12 +15,13 @@ import { logger } from '../config/logger';
  *   shops:nearby:{lat}:{lng}:{r} 2m
  *   categories:all               1h
  *   user:{id}:saved              15m
- *   otp:{phone}                  5m
- *   refresh:blacklist:{jti}      7d
+ * Authentication sessions and challenges are stored separately in MongoDB.
  */
 export interface CacheDriver {
   get<T>(key: string): Promise<T | null>;
   set<T>(key: string, value: T, ttlSeconds: number): Promise<void>;
+  /** Atomically stores the value only when the key is absent. */
+  setIfAbsent<T>(key: string, value: T, ttlSeconds: number): Promise<boolean>;
   del(key: string): Promise<void>;
   delByPrefix(prefix: string): Promise<void>;
   incr(key: string, ttlSeconds: number): Promise<number>;
@@ -29,6 +30,7 @@ export interface CacheDriver {
 
 class MemoryCache implements CacheDriver {
   private store = new Map<string, { value: unknown; expiresAt: number }>();
+  private counters = new Map<string, { value: number; expiresAt: number }>();
 
   private readonly maxEntries = 5000;
 
@@ -57,25 +59,39 @@ class MemoryCache implements CacheDriver {
     if (this.store.size % 200 === 0) this.sweep();
   }
 
+  async setIfAbsent<T>(key: string, value: T, ttlSeconds: number): Promise<boolean> {
+    // Synchronous check-and-set: no await between the check and the write, so
+    // two concurrent callers cannot both claim the same key.
+    const hit = this.store.get(key);
+    if (hit && hit.expiresAt > Date.now()) return false;
+    this.store.set(key, { value, expiresAt: Date.now() + ttlSeconds * 1000 });
+    return true;
+  }
+
   async del(key: string): Promise<void> {
     this.store.delete(key);
+    this.counters.delete(key);
   }
 
   async delByPrefix(prefix: string): Promise<void> {
     for (const k of this.store.keys()) if (k.startsWith(prefix)) this.store.delete(k);
+    for (const k of this.counters.keys()) if (k.startsWith(prefix)) this.counters.delete(k);
   }
 
   async incr(key: string, ttlSeconds: number): Promise<number> {
-    const current = (await this.get<number>(key)) ?? 0;
-    const next = current + 1;
-    const existing = this.store.get(key);
-    const expiresAt = existing && existing.expiresAt > Date.now() ? existing.expiresAt : Date.now() + ttlSeconds * 1000;
-    this.store.set(key, { value: next, expiresAt });
+    const now = Date.now();
+    for (const [id, counter] of this.counters) if (counter.expiresAt <= now) this.counters.delete(id);
+    const hit = this.counters.get(key);
+    // Live limits must never be evicted to make room for ordinary cached data.
+    if (!hit && this.counters.size >= this.maxEntries) throw new Error('Rate limit capacity reached');
+    const next = (hit?.value ?? 0) + 1;
+    this.counters.set(key, { value: next, expiresAt: hit?.expiresAt ?? now + ttlSeconds * 1000 });
     return next;
   }
 
   async close(): Promise<void> {
     this.store.clear();
+    this.counters.clear();
   }
 }
 
@@ -89,6 +105,11 @@ class RedisCache implements CacheDriver {
 
   async set<T>(key: string, value: T, ttlSeconds: number): Promise<void> {
     await this.client.set(key, JSON.stringify(value), 'EX', ttlSeconds);
+  }
+
+  async setIfAbsent<T>(key: string, value: T, ttlSeconds: number): Promise<boolean> {
+    const result = await this.client.set(key, JSON.stringify(value), 'EX', ttlSeconds, 'NX');
+    return result === 'OK';
   }
 
   async del(key: string): Promise<void> {
@@ -106,9 +127,7 @@ class RedisCache implements CacheDriver {
   }
 
   async incr(key: string, ttlSeconds: number): Promise<number> {
-    const value = await this.client.incr(key);
-    if (value === 1) await this.client.expire(key, ttlSeconds);
-    return value;
+    return this.client.eval("local n = redis.call('INCR', KEYS[1]); if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end; return n", 1, key, ttlSeconds);
   }
 
   async close(): Promise<void> {
@@ -127,9 +146,8 @@ function createCache(): CacheDriver {
     client.on('error', (err: Error) => logger.error('Redis error', { err: err.message }));
     logger.info('Cache driver: redis');
     return new RedisCache(client);
-  } catch (err) {
-    logger.warn('ioredis unavailable, falling back to memory cache', { err: (err as Error).message });
-    return new MemoryCache();
+  } catch {
+    throw new Error('Configured Redis is unavailable; refusing to replace shared rate limits with local state');
   }
 }
 

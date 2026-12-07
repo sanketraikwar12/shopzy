@@ -1,7 +1,10 @@
 import type { PipelineStage } from 'mongoose';
+import { findCatalog, searchCatalog } from '../catalog';
+import { ApiError } from '../utils/ApiError';
 import { Shop } from '../models/Shop';
 import { User } from '../models/User';
 import { AnalyticsEvent } from '../models/AnalyticsEvent';
+import { enqueueAnalyticsEvent } from './analytics';
 import { cache, cached, CacheTTL, hashKey } from '../utils/cache';
 import { logger } from '../config/logger';
 import { serializeShopCard } from './shop.serializer';
@@ -37,6 +40,12 @@ export interface SearchParams {
 export interface SearchResult {
   items: ReturnType<typeof serializeShopCard>[];
   total: number;
+  /**
+   * False when `openNow` filtering hit OPEN_NOW_CANDIDATE_CAP, meaning more
+   * matches exist than were examined — the UI should show "N+" rather than an
+   * exact count.
+   */
+  totalIsExact: boolean;
   facets: {
     categories: Array<{ value: string; count: number }>;
     priceBuckets: Array<{ label: string; min: number; max: number | null; count: number }>;
@@ -51,10 +60,28 @@ function escapeRegex(input: string): string {
 }
 
 /**
+ * Returns a term usable with `$text`, or null when the query is not a good fit.
+ *
+ * `$text` only AND-tokenises whole words, so partial typing ("stu" for
+ * "studio") and multi-word phrases that relied on OR-of-substrings would
+ * return nothing. Those fall back to the regex path; single words of 3+
+ * characters use the index.
+ */
+function textSearchTerm(q?: string): string | null {
+  if (!q) return null;
+  const trimmed = q.trim();
+  if (trimmed.length < 3 || trimmed.length > 100) return null;
+  // Hyphen and quotes carry operator meaning in $text ($search accepts a
+  // phrase/negation syntax), so keep them on the safer regex path.
+  if (!/^[^\s"-]+$/u.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
  * Builds the non-geo portion of the query. Every value here has already been
  * validated and coerced by Zod, so no user-controlled operators can appear.
  */
-function buildMatch(params: SearchParams): Record<string, unknown> {
+function buildMatch(params: SearchParams, textTerm?: string | null): Record<string, unknown> {
   const match: Record<string, unknown> = {
     isActive: true,
     'verification.status': 'verified',
@@ -110,11 +137,17 @@ function buildMatch(params: SearchParams): Record<string, unknown> {
   if (params.maxPrice !== undefined) match['priceRange.min'] = { $lte: params.maxPrice };
   if (params.minPrice !== undefined) match['priceRange.max'] = { $gte: params.minPrice };
 
-  if (params.q) {
-    const rx = new RegExp(escapeRegex(params.q), 'i');
-    // MongoDB forbids $text inside $geoNear, so geo-aware search uses a
-    // multi-field regex. At scale this stage is served by Elasticsearch.
-    match.$or = [
+  if (textTerm) {
+    // Uses the declared `shop_text_search` index (name/tags/items weighted
+    // highest). Text search is equivalent to an index-backed word AND; the
+    // regex path below remains for geo queries and partial terms.
+    match.$text = { $search: textTerm };
+  } else if (params.q) {
+    const trimmed = params.q.trim();
+    const rx = new RegExp(escapeRegex(trimmed), 'i');
+    const words = trimmed.split(/\s+/).filter((w) => w.length > 1);
+
+    const fullMatch = [
       { 'basicInfo.name': rx },
       { 'basicInfo.description': rx },
       { 'basicInfo.tags': rx },
@@ -122,6 +155,27 @@ function buildMatch(params: SearchParams): Record<string, unknown> {
       { 'basicInfo.subCategory': rx },
       { 'pricing.items.name': rx },
     ];
+
+    if (words.length > 1) {
+      const allWordsMatch = {
+        $and: words.map((w) => {
+          const wrx = new RegExp(escapeRegex(w), 'i');
+          return {
+            $or: [
+              { 'basicInfo.name': wrx },
+              { 'basicInfo.description': wrx },
+              { 'basicInfo.tags': wrx },
+              { 'basicInfo.category': wrx },
+              { 'basicInfo.subCategory': wrx },
+              { 'pricing.items.name': wrx },
+            ],
+          };
+        }),
+      };
+      match.$or = [...fullMatch, allWordsMatch];
+    } else {
+      match.$or = fullMatch;
+    }
   }
 
   return match;
@@ -243,7 +297,7 @@ const PRICE_BOUNDARIES = [0, 100, 500, 1000, 5000, Number.MAX_SAFE_INTEGER];
  * pagination and hand back short pages with a total that counts closed shops.
  * Instead we pull up to this many ranked candidates, filter, then paginate.
  */
-const OPEN_NOW_CANDIDATE_CAP = 500;
+const OPEN_NOW_CANDIDATE_CAP = 2000;
 
 export async function searchShops(params: SearchParams): Promise<SearchResult> {
   const startedAt = process.hrtime.bigint();
@@ -256,97 +310,117 @@ export async function searchShops(params: SearchParams): Promise<SearchResult> {
   const ttl = hasGeo ? CacheTTL.nearby : CacheTTL.search;
 
   const result = await cached<Omit<SearchResult, 'tookMs'>>(cacheKey, ttl, async () => {
-    const match = buildMatch(params);
-    const pipeline: PipelineStage[] = [];
+    const buildPipeline = (match: Record<string, unknown>): PipelineStage[] => {
+      const pipeline: PipelineStage[] = [];
 
-    if (hasGeo) {
-      // $geoNear must be the first stage; it applies `query` while walking the
-      // 2dsphere index, so filtering happens during the index scan.
+      if (hasGeo) {
+        // $geoNear must be the first stage; it applies `query` while walking the
+        // 2dsphere index, so filtering happens during the index scan.
+        pipeline.push({
+          $geoNear: {
+            near: { type: 'Point', coordinates: origin! },
+            distanceField: 'distanceMeters',
+            maxDistance: params.radius * 1000,
+            query: match,
+            spherical: true,
+            key: 'location',
+          },
+        });
+        pipeline.push({ $addFields: { distanceKm: { $divide: ['$distanceMeters', 1000] } } });
+      } else {
+        // A $text predicate is only legal in the first $match stage, which this
+        // is for non-geo queries.
+        pipeline.push({ $match: match });
+      }
+
+      pipeline.push(...scoreStage(params, hasGeo));
+
+      const projection = {
+        $project: {
+          slug: 1,
+          basicInfo: 1,
+          contact: 1,
+          location: 1,
+          media: { logo: 1, coverImage: 1, photos: 1 },
+          businessHours: 1,
+          pricing: { currency: 1, items: 1 },
+          priceRange: 1,
+          features: 1,
+          offers: 1,
+          ratings: 1,
+          verification: { status: 1 },
+          isFeatured: 1,
+          distanceKm: 1,
+          score: 1,
+          createdAt: 1,
+        },
+      };
+
+      // With `openNow` the page is sliced in Node after filtering (see the cap
+      // comment above); otherwise $skip/$limit keep the payload minimal.
+      const itemsStages: PipelineStage.FacetPipelineStage[] = params.openNow
+        ? [{ $sort: sortStage(params.sort, hasGeo) }, { $limit: OPEN_NOW_CANDIDATE_CAP }, projection]
+        : [
+            { $sort: sortStage(params.sort, hasGeo) },
+            { $skip: (params.page - 1) * params.limit },
+            { $limit: params.limit },
+            projection,
+          ];
+
+      // Facets + page in a single round trip.
       pipeline.push({
-        $geoNear: {
-          near: { type: 'Point', coordinates: origin! },
-          distanceField: 'distanceMeters',
-          maxDistance: params.radius * 1000,
-          query: match,
-          spherical: true,
-          key: 'location',
+        $facet: {
+          items: itemsStages,
+          total: [{ $count: 'value' }],
+          categories: [{ $group: { _id: '$basicInfo.category', count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 12 }],
+          ratings: [
+            // `default` must fall outside the boundary range, hence -1.
+            { $bucket: { groupBy: { $ifNull: ['$ratings.average', 0] }, boundaries: [0, 1, 2, 3, 4, 5.01], default: -1, output: { count: { $sum: 1 } } } },
+          ],
+          prices: [
+            {
+              $bucket: {
+                groupBy: { $ifNull: ['$priceRange.min', 0] },
+                boundaries: PRICE_BOUNDARIES,
+                default: -1,
+                output: { count: { $sum: 1 } },
+              },
+            },
+          ],
         },
       });
-      pipeline.push({ $addFields: { distanceKm: { $divide: ['$distanceMeters', 1000] } } });
-    } else {
-      pipeline.push({ $match: match });
-    }
 
-    pipeline.push(...scoreStage(params, hasGeo));
-
-    const projection = {
-      $project: {
-        slug: 1,
-        basicInfo: 1,
-        contact: 1,
-        location: 1,
-        media: { logo: 1, coverImage: 1, photos: 1 },
-        businessHours: 1,
-        pricing: { currency: 1, items: 1 },
-        priceRange: 1,
-        features: 1,
-        offers: 1,
-        ratings: 1,
-        verification: { status: 1 },
-        isFeatured: 1,
-        distanceKm: 1,
-        score: 1,
-        createdAt: 1,
-      },
+      return pipeline;
     };
 
-    // With `openNow` the page is sliced in Node after filtering (see the cap
-    // comment above); otherwise $skip/$limit keep the payload minimal.
-    const itemsStages: PipelineStage.FacetPipelineStage[] = params.openNow
-      ? [{ $sort: sortStage(params.sort, hasGeo) }, { $limit: OPEN_NOW_CANDIDATE_CAP }, projection]
-      : [
-          { $sort: sortStage(params.sort, hasGeo) },
-          { $skip: (params.page - 1) * params.limit },
-          { $limit: params.limit },
-          projection,
-        ];
+    const run = async (match: Record<string, unknown>) => {
+      const [raw] = await Shop.aggregate(buildPipeline(match)).allowDiskUse(false).exec();
+      return raw as Record<string, any> | undefined;
+    };
 
-    // Facets + page in a single round trip.
-    pipeline.push({
-      $facet: {
-        items: itemsStages,
-        total: [{ $count: 'value' }],
-        categories: [{ $group: { _id: '$basicInfo.category', count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 12 }],
-        ratings: [
-          // `default` must fall outside the boundary range, hence -1.
-          { $bucket: { groupBy: { $ifNull: ['$ratings.average', 0] }, boundaries: [0, 1, 2, 3, 4, 5.01], default: -1, output: { count: { $sum: 1 } } } },
-        ],
-        prices: [
-          {
-            $bucket: {
-              groupBy: { $ifNull: ['$priceRange.min', 0] },
-              boundaries: PRICE_BOUNDARIES,
-              default: -1,
-              output: { count: { $sum: 1 } },
-            },
-          },
-        ],
-      },
-    });
-
-    const [raw] = await Shop.aggregate(pipeline).allowDiskUse(false).exec();
+    // $text cannot be combined with $geoNear (both must be the first stage), so
+    // geo searches keep the regex path. Fall back to regex whenever the index
+    // finds nothing, which preserves partial-prefix typing results.
+    const textTerm = hasGeo ? null : textSearchTerm(params.q);
+    let raw = await run(buildMatch(params, textTerm));
+    if (textTerm && (raw?.total?.[0]?.value ?? 0) === 0) {
+      raw = await run(buildMatch(params));
+    }
 
     const candidates = (raw?.items ?? []) as Array<Record<string, any>>;
     const now = new Date();
 
     let items = candidates;
     let total = raw?.total?.[0]?.value ?? 0;
+    let totalIsExact = true;
 
     if (params.openNow) {
       const open = candidates.filter((s) => getOpenState(s.businessHours, now).isOpenNow);
       // Count the shops that actually survived the filter so page metadata and
-      // the rendered rows agree.
+      // the rendered rows agree. If the candidate cap was reached there may be
+      // additional matches beyond it, so the count is a lower bound.
       total = open.length;
+      totalIsExact = candidates.length < OPEN_NOW_CANDIDATE_CAP;
       const start = (params.page - 1) * params.limit;
       items = open.slice(start, start + params.limit);
     }
@@ -358,6 +432,7 @@ export async function searchShops(params: SearchParams): Promise<SearchResult> {
     return {
       items: items.map((s) => serializeShopCard(s, { origin, now })),
       total,
+      totalIsExact,
       facets: {
         categories: (raw?.categories ?? []).map((c: any) => ({ value: c._id, count: c.count })),
         priceBuckets: PRICE_BUCKETS.map((b) => ({ ...b, count: priceCounts.get(b.min) ?? 0 })),
@@ -422,7 +497,7 @@ export async function autocomplete(query: string, city?: string, limit = 8) {
 
 export interface PriceComparisonRow {
   shop: ReturnType<typeof serializeShopCard>;
-  item: { name: string; price: number; comparePrice?: number; unit?: string; description?: string };
+  item: { id: string; catalogId: string; name: string; price: number; comparePrice?: number; unit?: string; description?: string; priceConfirmedAt?: Date };
   savingsVsMax: number;
   isCheapest: boolean;
 }
@@ -433,20 +508,26 @@ export interface PriceComparisonRow {
  */
 export async function comparePrices(opts: {
   itemName: string;
+  catalogId?: string;
   lat?: number;
   lng?: number;
   radius: number;
   city?: string;
   limit: number;
-}): Promise<{ item: string; rows: PriceComparisonRow[]; stats: { min: number; max: number; avg: number; count: number } }> {
+}) {
+  const choices = searchCatalog(opts.itemName);
+  const selected = opts.catalogId ? findCatalog(opts.catalogId) : choices.length === 1 ? choices[0] : undefined;
+  if (opts.catalogId && !selected) throw ApiError.badRequest('Unknown catalog entry');
+  const emptyStats = { min: 0, max: 0, avg: 0, count: 0, displayedCount: 0, scope: 'all_matching_shops' as const };
+  if (!selected) return { item: opts.itemName, rows: [] as PriceComparisonRow[], stats: emptyStats, catalogOptions: choices, selectedCatalog: null };
   const hasGeo = opts.lat !== undefined && opts.lng !== undefined;
   const origin: [number, number] | null = hasGeo ? [opts.lng!, opts.lat!] : null;
-  const rx = new RegExp(escapeRegex(opts.itemName), 'i');
 
   const match: Record<string, unknown> = {
     isActive: true,
     'verification.status': 'verified',
-    'pricing.items.name': rx,
+    'pricing.items.catalogId': selected.id,
+    'pricing.currency': 'INR',
   };
   if (opts.city) match['location.city'] = new RegExp(`^${escapeRegex(opts.city)}$`, 'i');
 
@@ -470,25 +551,32 @@ export async function comparePrices(opts: {
 
   pipeline.push(
     { $unwind: '$pricing.items' },
-    { $match: { 'pricing.items.name': rx, 'pricing.items.isAvailable': { $ne: false } } },
-    { $sort: { 'pricing.items.price': 1 } },
-    { $limit: opts.limit },
+    { $match: { 'pricing.items.catalogId': selected.id, 'pricing.items.isAvailable': { $ne: false } } },
+    // One offer per shop, even if old/imported data contains duplicate entries.
+    { $sort: { 'pricing.items.price': 1, 'pricing.items._id': 1 } },
+    { $group: { _id: '$_id', shop: { $first: '$$ROOT' } } },
+    { $replaceRoot: { newRoot: '$shop' } },
+    { $facet: {
+      rows: [{ $sort: { 'pricing.items.price': 1, _id: 1 } }, { $limit: opts.limit }],
+      stats: [{ $group: { _id: null, min: { $min: '$pricing.items.price' }, max: { $max: '$pricing.items.price' }, avg: { $avg: '$pricing.items.price' }, count: { $sum: 1 } } }],
+    } },
   );
 
-  const rows = await Shop.aggregate(pipeline).exec();
-  if (!rows.length) return { item: opts.itemName, rows: [], stats: { min: 0, max: 0, avg: 0, count: 0 } };
-
-  const prices = rows.map((r: any) => r.pricing.items.price);
-  const min = Math.min(...prices);
-  const max = Math.max(...prices);
-  const avg = Math.round(prices.reduce((a: number, b: number) => a + b, 0) / prices.length);
+  const [result] = await Shop.aggregate(pipeline).exec();
+  const rows = result?.rows ?? [];
+  const { min, max, avg, count } = result?.stats[0] ?? emptyStats;
 
   const now = new Date();
   return {
     item: opts.itemName,
+    catalogOptions: choices,
+    selectedCatalog: selected,
     rows: rows.map((r: any) => ({
       shop: serializeShopCard(r, { origin, now }),
       item: {
+        id: String(r.pricing.items._id),
+        catalogId: selected.id,
+        priceConfirmedAt: r.pricing.items.priceConfirmedAt,
         name: r.pricing.items.name,
         price: r.pricing.items.price,
         comparePrice: r.pricing.items.comparePrice,
@@ -498,7 +586,7 @@ export async function comparePrices(opts: {
       savingsVsMax: max - r.pricing.items.price,
       isCheapest: r.pricing.items.price === min,
     })),
-    stats: { min, max, avg, count: rows.length },
+    stats: { min, max, avg: Math.round(avg * 100) / 100, count, displayedCount: rows.length, scope: 'all_matching_shops' as const },
   };
 }
 
@@ -507,7 +595,7 @@ export async function recordSearch(params: SearchParams, resultCount: number, us
   if (!params.q) return;
 
   try {
-    await AnalyticsEvent.create({
+    enqueueAnalyticsEvent({
       eventType: 'search',
       userId,
       sessionId,

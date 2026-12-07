@@ -1,0 +1,71 @@
+import { createHash, randomUUID } from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
+import sharp from 'sharp';
+import { env } from '../config/env';
+import { ApiError } from '../utils/ApiError';
+
+function sign(params: Record<string, string>) {
+  const input = Object.keys(params).sort().map((key) => `${key}=${params[key]}`).join('&');
+  return createHash('sha1').update(input + env.CLOUDINARY_API_SECRET).digest('hex');
+}
+
+export async function storeUploadedFile(file: Express.Multer.File): Promise<string> {
+  let buffer: Buffer;
+  try {
+    const metadata = await sharp(file.buffer, { limitInputPixels: 16_000_000, failOn: 'warning' }).metadata();
+    if (!['jpeg', 'png', 'webp', 'heif'].includes(metadata.format ?? '') || (metadata.pages ?? 1) > 1) throw new Error('Unsupported image');
+    buffer = await sharp(file.buffer, { limitInputPixels: 16_000_000, failOn: 'warning' }).rotate()
+      .resize({ width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true }).webp({ quality: 85 }).toBuffer();
+  } catch {
+    throw ApiError.badRequest('Upload a valid, non-animated JPEG, PNG, WebP or AVIF image under 16 megapixels.');
+  }
+  if (env.STORAGE_DRIVER === 'local') {
+    const filename = `${randomUUID()}.webp`;
+    await fs.writeFile(path.resolve(env.UPLOAD_DIR, filename), buffer, { flag: 'wx' });
+    return `/static/uploads/${filename}`;
+  }
+  const params = { public_id: `shopzy/${randomUUID()}`, timestamp: String(Math.floor(Date.now() / 1000)) };
+  const form = new FormData();
+  for (const [key, value] of Object.entries(params)) form.append(key, value);
+  form.append('api_key', env.CLOUDINARY_API_KEY);
+  form.append('signature', sign(params));
+  form.append('file', new Blob([new Uint8Array(buffer)], { type: 'image/webp' }), 'image.webp');
+  try {
+    const response = await fetch(`https://api.cloudinary.com/v1_1/${env.CLOUDINARY_CLOUD_NAME}/image/upload`, { method: 'POST', body: form, signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error('Upload rejected');
+    const result = await response.json() as { public_id?: string; secure_url?: string };
+    if (result.public_id !== params.public_id || !result.secure_url || cloudinaryId(result.secure_url) !== params.public_id) throw new Error('Unexpected upload response');
+    return result.secure_url;
+  } catch {
+    // Also attempt cleanup after a timeout: the provider may have accepted the upload.
+    await destroyCloudinaryId(params.public_id).catch(() => undefined);
+    throw new ApiError(503, 'Image storage is unavailable. Please try again.', 'STORAGE_UNAVAILABLE');
+  }
+}
+
+/** Accept only this app's generated ids in the configured Cloudinary account. */
+function cloudinaryId(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'res.cloudinary.com') return null;
+    const prefix = `/${env.CLOUDINARY_CLOUD_NAME}/image/upload/`;
+    if (!env.CLOUDINARY_CLOUD_NAME || !parsed.pathname.startsWith(prefix)) return null;
+    const match = parsed.pathname.slice(prefix.length).match(/^(?:v\d+\/)?(shopzy\/[a-f\d-]{36})\.[a-z0-9]+$/i);
+    return match?.[1] ?? null;
+  } catch { return null; }
+}
+
+async function destroyCloudinaryId(publicId: string): Promise<void> {
+  const params = { public_id: publicId, timestamp: String(Math.floor(Date.now() / 1000)), invalidate: 'true' };
+  const body = new URLSearchParams({ ...params, api_key: env.CLOUDINARY_API_KEY, signature: sign(params) });
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${env.CLOUDINARY_CLOUD_NAME}/image/destroy`, { method: 'POST', body, signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error('Could not delete stored image');
+  const result = await response.json() as { result?: string };
+  if (result.result !== 'ok' && result.result !== 'not found') throw new Error('Image deletion not confirmed');
+}
+
+export async function removeCloudinaryFile(url: string): Promise<void> {
+  const id = cloudinaryId(url);
+  if (id && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET) await destroyCloudinaryId(id);
+}

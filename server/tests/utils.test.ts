@@ -1,3 +1,5 @@
+import { describe, it, expect } from 'vitest';
+import { demoCatalogId, findCatalog, searchCatalog } from '../src/catalog';
 import { getOpenState, isOpenNow } from '../src/utils/hours';
 import { distanceKm, roundKm } from '../src/utils/geo';
 import { buildUniqueSlug, toSlug } from '../src/utils/slug';
@@ -116,5 +118,35 @@ describe('hashKey', () => {
 
   it('differs for different input', () => {
     expect(hashKey({ q: 'haircut' })).not.toBe(hashKey({ q: 'pizza' }));
+  });
+});
+
+describe('catalog matching', () => {
+  it('finds a catalog item when the shopper types the pack size without a space', () => {
+    expect(searchCatalog('Tata Salt 1kg').map((entry) => entry.id)).toEqual(['tata-salt-1kg']);
+    expect(searchCatalog('aashirvaad atta 5kg').map((entry) => entry.id)).toEqual(['aashirvaad-atta-5kg']);
+  });
+
+  it('separates different pack sizes instead of lumping them together', () => {
+    expect(searchCatalog('atta 5kg').map((entry) => entry.id)).toEqual(['aashirvaad-atta-5kg', 'fortune-atta-5kg']);
+    expect(searchCatalog('atta 1 kg').map((entry) => entry.id)).toEqual(['aashirvaad-atta-1kg']);
+  });
+
+  it('links the demo seed names to their reviewed catalog identity', () => {
+    expect(demoCatalogId('Haircut (Men)', 'salons')).toBe('mens-basic-haircut');
+    expect(demoCatalogId('Beard Trim & Shape', 'salons')).toBe('beard-trim');
+    expect(demoCatalogId('Cappuccino', 'restaurants')).toBe('cappuccino-200ml');
+    expect(demoCatalogId('Monthly Membership', 'gyms')).toBe('gym-month-equipment');
+    expect(demoCatalogId('Amul Milk 500ml', 'grocery')).toBe('amul-taaza-500ml');
+    expect(demoCatalogId('Tata Salt 1kg', 'grocery')).toBe('tata-salt-1kg');
+    expect(demoCatalogId('Paneer Tikka Sandwich', 'restaurants')).toBe('paneer-tikka-sandwich');
+    expect(demoCatalogId('Toor Dal', 'grocery')).toBe('toor-dal-1kg');
+    expect(demoCatalogId('Mobile Screen Replacement', 'electronics')).toBe('mobile-screen-replacement');
+    expect(demoCatalogId('Quarterly Membership', 'gyms')).toBe('gym-quarter-equipment');
+  });
+
+  it('never links an item from another category', () => {
+    expect(demoCatalogId('Cappuccino', 'grocery')).toBeUndefined();
+    expect(findCatalog('cappuccino-200ml')?.category).toBe('restaurants');
   });
 });

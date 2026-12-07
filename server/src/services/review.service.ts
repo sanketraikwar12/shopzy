@@ -51,7 +51,7 @@ export async function createReview(
   userId: string,
   input: { rating: number; title?: string; comment?: string; photos?: Array<{ url: string; caption?: string }> },
 ) {
-  const shop = await Shop.findOne({ _id: shopId, isActive: true }).select('_id ownerId').lean();
+  const shop = await Shop.findOne({ _id: shopId, isActive: true, 'verification.status': 'verified' }).select('_id ownerId').lean();
   if (!shop) throw ApiError.notFound('Shop not found');
 
   // Owners reviewing their own shop would poison the ranking signal.
@@ -61,6 +61,8 @@ export async function createReview(
   // reuse it instead of rejecting the write — otherwise deleting a review locks
   // the user out of ever reviewing that shop again.
   const existing = await Review.findOne({ shopId, userId });
+
+  if (existing?.isModerated) throw ApiError.forbidden('This review was removed by a moderator');
 
   if (existing?.isActive) {
     throw ApiError.conflict('You have already reviewed this shop. Edit your existing review instead.');
@@ -103,32 +105,27 @@ export async function deleteReview(reviewId: string, userId: string, isAdmin: bo
   if (String(review.userId) !== userId && !isAdmin) throw ApiError.forbidden('You can only delete your own review');
 
   review.isActive = false;
+  if (isAdmin) review.isModerated = true;
   await review.save({ validateBeforeSave: false });
   await recalculateRatings(review.shopId);
 }
 
 export async function toggleHelpful(reviewId: string, userId: string): Promise<{ helpful: boolean; count: number }> {
-  const review = await Review.findById(reviewId).select('+helpful.users');
-  if (!review || !review.isActive) throw ApiError.notFound('Review not found');
-
   const objectId = new mongoose.Types.ObjectId(userId);
-  const already = review.helpful.users.some((u) => String(u) === userId);
-
-  // Read-modify-write on the array would lose votes when two taps land
-  // together; $addToSet/$pull resolve on the server instead.
-  const updated = await Review.findByIdAndUpdate(
-    reviewId,
-    already ? { $pull: { 'helpful.users': objectId } } : { $addToSet: { 'helpful.users': objectId } },
+  const users = { $ifNull: ['$helpful.users', []] };
+  // Toggle membership and derive the counter in one atomic document update.
+  const updated = await Review.findOneAndUpdate(
+    { _id: reviewId, isActive: true },
+    [
+      { $set: { 'helpful.users': { $cond: [{ $in: [objectId, users] }, { $setDifference: [users, [objectId]] }, { $concatArrays: [users, [objectId]] }] } } },
+      { $set: { 'helpful.count': { $size: '$helpful.users' } } },
+    ],
     { new: true },
   ).select('+helpful.users');
 
   if (!updated) throw ApiError.notFound('Review not found');
 
-  // Keep the denormalised counter consistent with the array it summarises.
-  const count = updated.helpful.users.length;
-  await Review.updateOne({ _id: reviewId }, { $set: { 'helpful.count': count } });
-
-  return { helpful: !already, count };
+  return { helpful: updated.helpful.users.some((id) => String(id) === userId), count: updated.helpful.count };
 }
 
 export async function replyToReview(reviewId: string, user: { id: string; role: string }, comment: string) {

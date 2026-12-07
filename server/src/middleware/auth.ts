@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { User, type UserRole } from '../models/User';
+import { AuthState } from '../models/AuthState';
 import { ApiError } from '../utils/ApiError';
 import { isStaleAfterPasswordChange, verifyAccessToken } from '../utils/token';
 
@@ -15,6 +16,8 @@ declare global {
     interface Request {
       user?: AuthUser;
       id?: string;
+      /** W3C trace-id, propagated via the `traceparent` header. */
+      traceId?: string;
     }
   }
 }
@@ -27,15 +30,20 @@ function extractToken(req: Request): string | null {
 }
 
 /** Rejects the request unless a valid access token belonging to an active user is present. */
-export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  res.setHeader('Cache-Control', 'no-store');
   try {
     const token = extractToken(req);
     if (!token) throw ApiError.unauthorized('Missing authentication token');
 
     const payload = verifyAccessToken(token);
-    const user = await User.findById(payload.sub)
-      .select('_id role email isActive passwordChangedAt')
-      .lean();
+    // Session existence and the user document are independent reads; issue both
+    // together so authentication costs one round-trip of latency, not two.
+    const [sessionActive, user] = await Promise.all([
+      AuthState.exists({ _id: `session:${payload.sid}`, kind: 'session', userId: payload.sub, expiresAt: { $gt: new Date() } }),
+      User.findById(payload.sub).select('_id role email isActive passwordChangedAt').lean(),
+    ]);
+    if (!sessionActive) throw ApiError.unauthorized('Session is no longer active');
 
     if (!user) throw ApiError.unauthorized('Account no longer exists');
     if (!user.isActive) throw ApiError.forbidden('Account has been deactivated');
@@ -51,15 +59,18 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
 }
 
 /** Populates req.user when a token is present but never fails the request. */
-export async function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+export async function optionalAuth(req: Request, res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (!token) return next();
   try {
     const payload = verifyAccessToken(token);
-    const user = await User.findById(payload.sub)
-      .select('_id role email isActive passwordChangedAt')
-      .lean();
+    const [sessionActive, user] = await Promise.all([
+      AuthState.exists({ _id: `session:${payload.sid}`, kind: 'session', userId: payload.sub, expiresAt: { $gt: new Date() } }),
+      User.findById(payload.sub).select('_id role email isActive passwordChangedAt').lean(),
+    ]);
+    if (!sessionActive) return next();
     if (user?.isActive && !isStaleAfterPasswordChange(payload.pwc, user.passwordChangedAt)) {
+      res.setHeader('Cache-Control', 'no-store');
       req.user = { id: String(user._id), role: user.role, email: user.email };
     }
   } catch {
