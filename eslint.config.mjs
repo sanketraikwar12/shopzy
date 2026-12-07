@@ -15,9 +15,12 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/dist/**',
       '**/coverage/**',
+      'playwright-report/**',
+      'test-results/**',
+      '.cache/**',
       '**/*.config.js',
       '**/*.config.ts',
-      'server/jest.config.js',
+      '**/*.config.mts',
     ],
   },
 
@@ -53,9 +56,9 @@ export default tseslint.config(
 
   // ---- Server ---------------------------------------------------------------
   {
-    files: ['server/src/**/*.ts', 'server/tests/**/*.ts'],
+    files: ['server/src/**/*.ts', 'server/tests/**/*.ts', 'server/e2e/**/*.ts', 'e2e/**/*.ts'],
     languageOptions: {
-      globals: { ...globals.node, ...globals.jest },
+      globals: globals.node,
       parserOptions: { ecmaVersion: 2022, sourceType: 'module' },
     },
     rules: {
@@ -66,9 +69,18 @@ export default tseslint.config(
     },
   },
 
+  // ---- Public browser init scripts ------------------------------------------
+  {
+    files: ['web/public/**/*.js'],
+    languageOptions: {
+      globals: globals.browser,
+      parserOptions: { ecmaVersion: 2022, sourceType: 'script' },
+    },
+  },
+
   // ---- Web ------------------------------------------------------------------
   {
-    files: ['web/src/**/*.{ts,tsx}'],
+    files: ['web/src/**/*.{ts,tsx}', 'web/tests/**/*.ts'],
     languageOptions: {
       globals: globals.browser,
       parserOptions: { ecmaVersion: 2022, sourceType: 'module', ecmaFeatures: { jsx: true } },
@@ -78,7 +90,9 @@ export default tseslint.config(
       'react-refresh': reactRefresh,
     },
     rules: {
-      ...reactHooks.configs.recommended.rules,
+      // Preserve the existing Hooks rules; React Compiler is not enabled here.
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
     },
   },

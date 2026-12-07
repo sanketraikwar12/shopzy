@@ -4,6 +4,7 @@ build/
 coverage/
 .env
 .env.local
+deploy/.env.production
 *.log
 logs/
 .DS_Store
@@ -13,4 +14,9 @@ server/uploads/
 .mongo-data/
 *.tsbuildinfo
 *.pdf
-docs/
+# Local scratch docs stay untracked; the operations runbook is versioned.
+docs/*
+!docs/OPERATIONS.md
+.cache/
+test-results/
+playwright-report/
