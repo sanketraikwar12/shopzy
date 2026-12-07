@@ -1,0 +1,168 @@
+# SHOPZY — production deployment manifest (single VM / docker host).
+#
+#   cp deploy/.env.production.example deploy/.env.production   # fill secrets
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production up -d
+#
+# For Kubernetes/managed platforms use the same images and env contract, and
+# run `node dist/scripts/ensure-indexes.js` as a pre-deploy Job.
+#
+# Differences from the local compose file: images come from a registry (no
+# build on the host), Mongo/Redis are not published to the host, an off-host
+# backup volume is mounted, and every service restarts and logs to the host.
+#
+# TLS: the web image serves plain HTTP on :80. APP_URL/CLIENT_ORIGIN are HTTPS
+# and auth cookies are Secure, so terminate TLS in front of this host (load
+# balancer, Caddy/Traefik, or an nginx with the certificates mounted) and
+# forward to :80. Do not publish 443 from this manifest — nothing listens there.
+
+name: shopzy-prod
+
+x-api-env: &api-env
+  NODE_ENV: production
+  API_PREFIX: /api/v1
+  PORT: "4000"
+  TRUST_PROXY: "true"
+  BCRYPT_ROUNDS: "12"
+  MONGODB_URI: ${MONGODB_URI:?set MONGODB_URI}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+  CLIENT_ORIGIN: ${CLIENT_ORIGIN:?set CLIENT_ORIGIN}
+  APP_URL: ${APP_URL:?set APP_URL}
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET}
+  JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set JWT_REFRESH_SECRET}
+  # Required: without a token, /metrics answers anyone who can reach the
+  # container network with route-level latency and error detail.
+  METRICS_TOKEN: ${METRICS_TOKEN:?set METRICS_TOKEN to a long random value}
+  ERROR_WEBHOOK_URL: ${ERROR_WEBHOOK_URL:-}
+  SMS_PROVIDER: ${SMS_PROVIDER:-development}
+  TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+  TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+  TWILIO_FROM: ${TWILIO_FROM:-}
+  EMAIL_PROVIDER: ${EMAIL_PROVIDER:-development}
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  EMAIL_FROM: ${EMAIL_FROM:-}
+  STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+  CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+  CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+  CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+  UPLOAD_DIR: /app/uploads
+
+services:
+  migrate:
+    image: ${API_IMAGE:?set API_IMAGE to the pinned api image tag}
+    command: ["node", "dist/scripts/ensure-indexes.js"]
+    environment: *api-env
+    restart: "no"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks: [internal]
+
+  api:
+    image: ${API_IMAGE:?set API_IMAGE to the pinned api image tag}
+    restart: unless-stopped
+    environment: *api-env
+    volumes:
+      - uploads:/app/uploads
+    expose:
+      - "4000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/livez').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks: [internal]
+
+  web:
+    image: ${WEB_IMAGE:?set WEB_IMAGE to the pinned web image tag}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    networks: [internal]
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    command: ["--replSet", "rs0", "--bind_ip_all", "--wiredTigerCacheSizeGB", "2"]
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: >
+        mongosh --quiet --eval "
+          try { rs.status().ok }
+          catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }
+        "
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Noeviction is mandatory: evicting rate-limit keys would silently disable
+    # them, and evicting idempotency locks would allow duplicate creates.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "${REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [internal]
+
+  # Optional backup helper: runs the deploy/backup.sh script as cron would.
+  # It runs in mongo:7, which has mongodump but NOT the AWS CLI — leave
+  # BACKUP_S3_URI unset here for host-only archives, and run the script from a
+  # host with awscli + credentials for real off-host backups. The script
+  # refuses to start when S3 is configured but aws is missing.
+  # Remove this service when backups run outside this host.
+  backup:
+    image: mongo:7
+    profiles: ["tools"]
+    entrypoint: ["/bin/bash", "/opt/shopzy/deploy/backup.sh"]
+    environment:
+      MONGODB_URI: ${MONGODB_URI:?set MONGODB_URI}
+      BACKUP_DIR: /backups
+      RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_S3_URI: ${BACKUP_S3_URI:-}
+    volumes:
+      # Compose resolves `./` to this file's directory (deploy/), so mount the
+      # script itself — the entrypoint path is the repo-relative location.
+      - ./backup.sh:/opt/shopzy/deploy/backup.sh:ro
+      - backups:/backups
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks: [internal]
+
+volumes:
+  mongo-data:
+  redis-data:
+  uploads:
+  backups:
+
+networks:
+  internal:

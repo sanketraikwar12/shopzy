@@ -3,15 +3,20 @@
 [![CI Pipeline](https://github.com/sanketraikwar12/shopzy/actions/workflows/ci.yml/badge.svg)](https://github.com/sanketraikwar12/shopzy/actions)
 ![Node Version](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
 ![TypeScript](https://img.shields.io/badge/typescript-5.7-blue)
-![React](https://img.shields.io/badge/react-19-cyan)
+![React](https://img.shields.io/badge/react-18-cyan)
 ![Express](https://img.shields.io/badge/express-4.21-black)
 ![MongoDB](https://img.shields.io/badge/mongodb-2dsphere-green)
 ![Redis](https://img.shields.io/badge/redis-caching-red)
-![Tests](https://img.shields.io/badge/tests-150%2F150%20passed-success)
+![Tests](https://img.shields.io/badge/tests-API%20%2B%20browser-blue)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-**Hyperlocal business discovery & real-time price comparison engine for Bhopal.**
+**Hyperlocal business discovery & owner-listed price comparison for Bhopal.**
 Find shops near you, compare what they actually charge for the same item, check live opening hours, and navigate in one tap.
+
+Price comparison now uses a shared catalog with exact brand, size and service
+specifications, owner confirmation dates, and customer price reports. See
+[the feature and launch guide](LAUNCH.md) for migration behavior, Twilio/Resend/
+Cloudinary configuration, and the browser test workflow.
 
 Built as a production-grade application: TypeScript end to end, 2dsphere geospatial indexing on MongoDB,
 dual-token JWT authentication with silent refresh rotation, strict RBAC, Redis-backed caching and rate limiting, containerised with Docker and CI-gated.
@@ -40,7 +45,7 @@ dual-token JWT authentication with silent refresh rotation, strict RBAC, Redis-b
 
 ## Quick start
 
-**Requirements:** Node.js 20+ (tested on 22). Nothing else — no local MongoDB or Docker needed.
+**Requirements:** Node.js 22.13+ on the 22 LTS line, or Node.js 24 LTS. No local MongoDB or Docker is needed for development.
 
 ```bash
 npm install
@@ -78,17 +83,23 @@ npm run dev            # API + web together
 npm run dev:server     # API only
 npm run dev:web        # web only
 npm run seed           # reload the demo dataset (needs a persistent MONGODB_URI)
-npm test               # 150 automated API + unit tests across 7 test suites
+npm test               # automated API + unit tests
+npm run test:e2e       # browser journeys (install Chromium first; see LAUNCH.md)
 npm run lint           # ESLint across both workspaces (0 errors)
 npm run typecheck      # strict TypeScript across both workspaces (0 errors)
-npm run audit          # dependency audit with assessed exceptions
+npm run audit          # all dependencies: fail on every severity, no exceptions
+npm run audit:production # runtime dependencies: fail on every severity
 npm run build          # production builds
 ```
 
 ### With Docker
 
+Set distinct random `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` values (at least
+32 characters each) and a strong `SEED_ADMIN_PASSWORD` in the Compose environment
+first. See [SECURITY.md](./SECURITY.md) for the proxy and migration requirements.
+
 ```bash
-docker compose up --build       # web :8080, API :4000, Mongo replica set, Redis
+docker compose up --build       # web + proxied API :8080, Mongo replica set, Redis
 docker compose run --rm seed    # load the demo data
 ```
 
@@ -105,12 +116,13 @@ docker compose run --rm seed    # load the demo data
 - Autocomplete across shop names, tags and price-list item names
 - Trending searches derived from the analytics event stream
 
-**Price comparison** — the headline feature. Unwinds matching price items across every nearby shop and ranks them
-cheapest first, with min/avg/max stats and per-shop savings.
+**Price comparison** — matches reviewed catalog identities across nearby shops,
+ranks one available offer per shop cheapest first, and calculates min/avg/max
+before limiting the displayed rows. Owners confirm prices; customers can report discrepancies.
 
 **Accounts & auth**
 - Register / login by email *or* phone, bcrypt (cost 12), JWT access + refresh tokens
-- Refresh-token **rotation with replay detection** — a consumed token is blacklisted immediately
+- Refresh-token **atomic rotation with replay detection**; logout revokes access and refresh tokens
 - 6-digit OTP phone verification (HMAC-stored, 5-minute TTL, 3-attempt cap)
 - Password reset, password change, RBAC across four roles
 - DPDP Act compliance: data export and account erasure
@@ -215,7 +227,7 @@ Every endpoint returns the same shape, so the client has exactly one parsing pat
 
 | Layer | Choice | Why |
 | --- | --- | --- |
-| Frontend | React 19 + Vite 6 + TypeScript 5.7 | Fast HMR, strict typing, tiny production bundles |
+| Frontend | React 18 + Vite 6 + TypeScript 5.7 | Fast HMR, strict typing, tiny production bundles |
 | Server state | TanStack Query | Caching, background refetch, `keepPreviousData` for flicker-free paging |
 | Client state | Zustand | Auth/location/toasts without Redux boilerplate |
 | Styling | Tailwind CSS v4 | Utility-first with a design-token theme; no runtime CSS-in-JS cost |
@@ -223,9 +235,9 @@ Every endpoint returns the same shape, so the client has exactly one parsing pat
 | Validation | Zod | One schema validates *and* infers the TypeScript type |
 | Database | MongoDB + Mongoose | Geospatial queries and flexible per-category price lists |
 | Cache | Redis (in-process fallback) | Shared cache and rate-limit counters across replicas |
-| Auth | JWT access + rotating refresh | Stateless verification; revocation via a Redis blacklist |
+| Auth | JWT access + rotating refresh | MongoDB sessions provide immediate revocation; atomic token rotation |
 | Logging | Winston | JSON in production for ELK/CloudWatch, readable in dev |
-| Testing | Jest + Supertest + mongodb-memory-server | Real HTTP against a real database, no mocks |
+| Testing | Vitest + Supertest + mongodb-memory-server + Playwright | Real HTTP/database and browser journeys; delivery providers are mocked |
 
 ### Why MongoDB rather than PostgreSQL
 
@@ -262,7 +274,7 @@ shopzy/
 │   │   ├── seed/           Bhopal dataset + loader
 │   │   ├── app.ts          Express assembly
 │   │   └── index.ts        bootstrap + graceful shutdown
-│   ├── tests/              150 tests across 7 test suites
+│   ├── tests/              API, unit, price-trust and provider tests
 │   └── Dockerfile
 ├── web/
 │   ├── src/
@@ -288,8 +300,11 @@ readable error rather than failing at the first request.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `MONGODB_URI` | *(empty)* | Empty → in-memory MongoDB in dev; **required** in production |
-| `REDIS_URL` | *(empty)* | Empty → in-process LRU cache |
-| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | dev placeholders | Boot **fails** in production if left at defaults |
+| `REDIS_URL` | *(empty)* | Empty → in-process LRU cache; **required** in production unless `SINGLE_INSTANCE=true` |
+| `SINGLE_INSTANCE` | `false` | Explicitly accept a single replica without Redis (rate limits and idempotency locks become per-process) |
+| `METRICS_TOKEN` | *(empty)* | When set, `/metrics` requires `Authorization: Bearer <token>` |
+| `ERROR_WEBHOOK_URL` | *(empty)* | Receives a JSON payload for every 5xx (Sentry relay, collector or alert bridge) |
+| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | dev placeholders | Boot **fails** in production if left at defaults or shorter than 32 characters |
 | `JWT_ACCESS_TTL` / `JWT_REFRESH_TTL` | `15m` / `7d` | |
 | `BCRYPT_ROUNDS` | `12` | |
 | `CLIENT_ORIGIN` | `http://localhost:5173` | Comma-separated CORS allow-list |
@@ -302,12 +317,18 @@ readable error rather than failing at the first request.
 
 Base path `/api/v1`. 🔒 = auth required, 👑 = admin only.
 
+The machine-readable contract is served at `GET /api/v1/openapi.json` (OpenAPI 3.1) and rendered at
+`GET /api/v1/docs`. Create endpoints accept an optional `Idempotency-Key` header: a repeated key replays the original
+2xx response for 24 h, while the same key with a different body is rejected with `422 IDEMPOTENCY_KEY_REUSED`.
+Search responses include `meta.totalIsExact` — `false` means `openNow` hit the candidate cap, so `meta.total` is a
+lower bound and the UI should render "N+".
+
 ### Auth
 ```
 POST   /auth/register            Create account (customer or owner)
 POST   /auth/login               Sign in by email or phone
 POST   /auth/refresh             Rotate tokens
-POST   /auth/logout              Revoke the refresh token
+POST   /auth/logout              Revoke the session (access and refresh tokens)
 POST   /auth/otp/request         Send a phone OTP
 POST   /auth/verify-phone        Confirm the OTP
 POST   /auth/forgot-password     Begin reset
@@ -507,8 +528,9 @@ count is an upper bound when it's active.
 | `shops:search:{hash}` | 5 min | Any shop write (prefix flush) |
 | `shops:nearby:{lat}:{lng}:{r}:{hash}` | 2 min | Any shop write |
 | `categories:all` | 1 h | Category or shop write |
-| `otp:{purpose}:{phone}` | 5 min | Successful verification |
-| `refresh:blacklist:{jti}` | 7 d | Expiry |
+
+Authentication state is held separately in MongoDB's `authstates` collection,
+with expiry checks and a TTL index. Evicting cache entries cannot restore revoked sessions.
 
 Coordinates are rounded to three decimals (~110 m) before hashing, so users standing near each other share cache
 entries instead of each minting their own.
@@ -526,36 +548,28 @@ Mapped against the OWASP Top 10:
 | **A03 Injection** | Zod parses and **replaces** every request segment; `mongoSanitize` strips `$`-prefixed and prototype keys; regex input escaped and length-capped | `middleware/validate.ts`, `middleware/sanitize.ts` |
 | **A04 Insecure design** | Refresh-token rotation with replay detection; OTP attempt caps; owners cannot review their own shops | `services/auth.service.ts` |
 | **A05 Misconfiguration** | Helmet CSP + HSTS; `x-powered-by` off; stack traces never serialised in production; boot fails on default secrets | `app.ts`, `config/env.ts` |
-| **A06 Vulnerable components** | `npm audit --audit-level=high` and Trivy image scanning in CI | `.github/workflows/ci.yml` |
-| **A07 Auth failures** | Identical responses for unknown-user and wrong-password; per-identity auth rate limiting; suspended accounts rejected on every request | `services/auth.service.ts` |
-| **A08 Integrity failures** | Upload MIME **and** extension allow-list; server-generated filenames; 5 MB cap; `nosniff` on static responses | `middleware/upload.ts` |
+| **A06 Vulnerable components** | Fail-closed audit gates at every severity across development and production packages | `.github/workflows/ci.yml` |
+| **A07 Auth failures** | Generic credential errors; per-IP auth limits; atomic OTP attempts; suspended accounts rejected on every request | `services/auth.service.ts` |
+| **A08 Integrity failures** | Decode and re-encode uploads as WebP; strip metadata; byte/pixel caps; generated filenames; `nosniff` | `services/media-storage.service.ts` |
 | **A09 Logging failures** | Correlation ID per request; structured JSON logs; auth events and admin actions logged with actor | `middleware/requestContext.ts` |
 | **A10 SSRF** | No user-supplied URL is ever fetched server-side | — |
 
 ### Dependency advisories
 
-`npm run audit` fails on any advisory at or above **high** unless it has been assessed and allowlisted in
-`scripts/audit.mjs` with a written justification and a review date. There is currently one such exception.
-
-React Router carries two advisory clusters, and they land on different versions:
-
-| Version range | Advisory | Reachable here? |
-| --- | --- | --- |
-| 6.0.0 – 7.17.0 | Open redirect via backslash in `<Link>` / `useNavigate` | **Yes** — that is exactly how this app routes |
-| 7.12.0 – 8.2.0 | CSRF bypass in **RSC mode** | **No** — pure client SPA: no RSC, no SSR, no data router |
-
-So the versions npm reports as "fixed" are the ones carrying the flaw that actually applies here.
-`npm audit fix --force` would downgrade to 7.11.0 and land squarely in the reachable open-redirect range.
-We stay on **7.18.2**, accept the unreachable RSC advisory, and re-check it on the date in the allowlist.
+`npm run audit` fails on findings at every severity across all dependencies.
+`npm run audit:production` fails on every severity in the production dependency tree.
+Both reject registry errors and incomplete reports; there are no advisory exceptions.
+See [SECURITY.md](./SECURITY.md) for the audit findings, remaining development-tool
+advisories and deployment changes. A passing gate is not a guarantee of a vulnerability-free system.
 
 Three decisions worth calling out:
 
 **Login responses are indistinguishable.** Wrong password and non-existent account return byte-identical bodies.
 Without this, an attacker enumerates valid accounts before attempting credential stuffing. Verified by test.
 
-**Refresh tokens are single-use.** Each carries a `jti`; redeeming it blacklists that `jti` for the token's
-remaining lifetime. If a stolen token is replayed after the legitimate client has rotated, it fails. Verified by
-test.
+**Refresh tokens are single-use.** MongoDB atomically replaces the session's current
+`jti`. Parallel requests cannot both rotate the same token. Logout deletes the
+session, and access tokens require an active session on every authenticated request.
 
 **Profile updates map fields explicitly.** `updateMe` builds its `$set` field by field rather than spreading
 `req.body`. A request containing `{"role": "super_admin"}` updates the name and silently discards the rest.
@@ -589,15 +603,12 @@ actually used cut the chunk to 87 kB.
 ## Testing
 
 ```bash
-npm test                          # 89 tests
-npm run test:coverage --workspace=server
+npm test                          # audit + API integration + web unit tests
+npm run test:coverage             # same, with the server coverage gate enforced
 ```
 
-```
-Test Suites: 4 passed, 4 total
-Tests:      89 passed, 89 total
-Statements: 72.87%   Lines: 78.03%
-```
+Server coverage is measured with `@vitest/coverage-v8` and gated in CI: a change that deletes tests or adds a large
+untested module fails the build instead of silently eroding coverage.
 
 Every API test runs real HTTP through Supertest against a real MongoDB instance
 (`mongodb-memory-server`) — no mocked models, so index behaviour, validation hooks and aggregation pipelines are
@@ -608,10 +619,12 @@ genuinely exercised.
 | `auth.test.ts` | Registration, login, token rotation & replay, OTP, privilege-escalation attempts, enumeration resistance |
 | `shops.test.ts` | Geo filtering, distance sort, item-name matching, facets, ownership enforcement, soft delete |
 | `reviews-admin.test.ts` | Rating recalculation, one-review-per-user, owner replies, verification workflow, DPDP rights |
+| `platform.test.ts` | `/metrics` and token protection, trace propagation, OpenAPI/docs, idempotent creates, background-job drain, analytics flush, text search |
 | `utils.test.ts` | Opening-hours logic (midnight crossing, breaks, holidays, timezones), Haversine, slugs |
+| `web/tests/format.test.ts` | Currency/distance/time formatting, open-state labels, URL allow-listing and deep links |
 
-**Not covered:** frontend component tests, Cypress E2E and k6 load tests are specified in the architecture but not
-implemented here. The API surface they would exercise is covered by the integration tests above.
+Browser journeys run under Playwright (`npm run test:e2e`); CI additionally builds the API image, scans it with
+Trivy, publishes a CycloneDX SBOM and boots the container against a real MongoDB for a smoke test.
 
 ---
 
@@ -629,21 +642,47 @@ docker compose up --build
 docker compose run --rm seed
 ```
 
+The API never calls `syncIndexes()` at boot. Index changes ship as a one-shot deploy job that runs **before** the new
+pods roll out:
+
+```bash
+npm run db:indexes         # local/staging (tsx)
+npm run db:indexes:prod    # production image (compiled dist/scripts/ensure-indexes.js)
+```
+
+### Production deploy and operations
+
+- `deploy/docker-compose.prod.yml` + `deploy/.env.production.example` — registry images, `migrate` job wired ahead of
+  `api`, Mongo/Redis not published to the host, noeviction Redis, log rotation
+- `deploy/backup.sh` / `deploy/restore.sh` — gzipped `mongodump`, retention pruning, optional S3 upload, and a
+  `--verify` restore mode that renames namespaces so a test restore can never touch live collections
+- [`docs/OPERATIONS.md`](./docs/OPERATIONS.md) — deploy sequence, required config, backup/recovery targets
+  (RPO 6 h / RTO 1 h), alert thresholds, incident checklist
+
+Observability is built in: `GET /metrics` serves Prometheus text (request counters/histograms, job queue and cache
+gauges, process memory; protect it with `METRICS_TOKEN` and keep it off the public load balancer), every response
+carries a W3C `traceparent` (an upstream value is reused), and every 5xx is POSTed to `ERROR_WEBHOOK_URL`.
+
 ### Kubernetes notes
 
-- `GET /api/v1/health` → liveness; `GET /api/v1/ready` → readiness (returns 503 until Mongo connects)
-- `SIGTERM` drains in-flight requests, then closes Mongo and Redis, with a 15 s force-exit backstop
-- The API is stateless — scale horizontally; set `REDIS_URL` so cache and rate-limit counters are shared
+- `GET /livez` → liveness (no dependencies); `GET /api/v1/health` → liveness detail; `GET /api/v1/ready` → readiness
+  (returns 503 until Mongo connects)
+- `SIGTERM` drains in-flight requests, then the notification queue and buffered analytics, then closes Mongo and Redis,
+  with a 15 s force-exit backstop
+- The API is stateless — scale horizontally; set `REDIS_URL` so cache and rate-limit/idempotency state are shared
 - Uploads must move to S3/Cloudinary before scaling past one replica (the local disk driver is dev-only)
+- Run `node dist/scripts/ensure-indexes.js` as a pre-deploy Job when moving to Kubernetes
 
 ### Production checklist
 
-- [ ] `MONGODB_URI` points at a replica set; `REDIS_URL` set
+- [ ] `MONGODB_URI` points at a replica set; `REDIS_URL` set (or `SINGLE_INSTANCE=true` deliberately)
+- [ ] Index job (`db:indexes:prod`) run as part of every deploy
 - [ ] `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` rotated to 32+ random bytes
 - [ ] `CLIENT_ORIGIN` restricted to real origins
 - [ ] `STORAGE_DRIVER=cloudinary` (or S3) configured
 - [ ] TLS terminated upstream; HSTS confirmed
-- [ ] Backups enabled; Sentry/APM wired up
+- [ ] Backups scheduled and a `bash deploy/restore.sh --verify` drill completed
+- [ ] `/metrics` scraped and alerted; `ERROR_WEBHOOK_URL` pointed at the error tracker
 
 ---
 
@@ -680,8 +719,8 @@ Everything a college submission needs is in [`docs/`](./docs):
 1. **Why `2dsphere` and not `lat`/`lng` columns?** A B-tree on two floats can't answer "within 5 km" without
    scanning a bounding box and post-filtering. `2dsphere` builds an S2 geometry index; `$geoNear` walks it in
    distance order and stops at `maxDistance` — the sort comes free.
-2. **Why JWT over sessions?** Session lookup requires shared state on every request; JWTs verify from a signature.
-   The cost is revocation, which we buy back with short access TTLs (15 min) and a refresh blacklist.
+2. **Why JWTs with sessions?** JWT signatures authenticate the token, while a shared MongoDB
+   session lookup provides immediate logout and atomic refresh rotation. Both checks are required.
 3. **Why denormalise ratings?** A `$lookup` on reviews for every search result is O(results) extra work per query.
    One number on the shop document makes it O(1) and indexable — at the price of recalculation on every review
    change, which is the rarer operation by two orders of magnitude.

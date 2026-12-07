@@ -12,7 +12,7 @@ services:
     # matching the Atlas topology the app targets in production.
     command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo-data:/data/db
     healthcheck:
@@ -29,9 +29,9 @@ services:
   redis:
     image: redis:7-alpine
     container_name: shopzy-redis
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -39,6 +39,26 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+  # One-shot index/migration job. Runs before the API so a schema index change
+  # is applied exactly once per deploy instead of on every pod boot.
+  migrate:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: shopzy-migrate
+    environment:
+      NODE_ENV: production
+      # One-shot jobs never serve traffic, so they need no shared Redis; the
+      # flag only satisfies the production config guard.
+      SINGLE_INSTANCE: "true"
+      MONGODB_URI: mongodb://mongo:27017/shopzy?replicaSet=rs0&directConnection=true
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set JWT_REFRESH_SECRET}
+    entrypoint: ["node", "dist/scripts/ensure-indexes.js"]
+    depends_on:
+      mongo:
+        condition: service_healthy
 
   api:
     build:
@@ -53,21 +73,36 @@ services:
       CLIENT_ORIGIN: http://localhost:8080
       MONGODB_URI: mongodb://mongo:27017/shopzy?replicaSet=rs0&directConnection=true
       REDIS_URL: redis://redis:6379
-      # Override these before deploying anywhere real.
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local-dev-access-secret-change-me-32chars}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-local-dev-refresh-secret-change-me-32chars}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set a random JWT_ACCESS_SECRET of at least 32 characters}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set a different random JWT_REFRESH_SECRET of at least 32 characters}
+      TRUST_PROXY: "true"
       BCRYPT_ROUNDS: "12"
-      STORAGE_DRIVER: local
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      ERROR_WEBHOOK_URL: ${ERROR_WEBHOOK_URL:-}
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      SMS_PROVIDER: ${SMS_PROVIDER:-development}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-development}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
       UPLOAD_DIR: /app/uploads
     volumes:
       - uploads:/app/uploads
-    ports:
-      - "4000:4000"
+    expose:
+      - "4000"
     depends_on:
       mongo:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   web:
     build:
@@ -90,9 +125,10 @@ services:
     profiles: ["tools"]
     environment:
       NODE_ENV: production
+      SINGLE_INSTANCE: "true"
       MONGODB_URI: mongodb://mongo:27017/shopzy?replicaSet=rs0&directConnection=true
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local-dev-access-secret-change-me-32chars}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-local-dev-refresh-secret-change-me-32chars}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set JWT_REFRESH_SECRET}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@shopzy.in}
       # Overridable so a real deployment never seeds the documented default;
       # the seed script refuses to run with it when NODE_ENV=production.
