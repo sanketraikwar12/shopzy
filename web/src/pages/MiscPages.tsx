@@ -67,11 +67,12 @@ export function CategoriesPage() {
 export function SavedShopsPage() {
   useDocumentMeta('Saved shops | SHOPZY');
 
-  const user = useAuth((s) => s.user);
+  const { user, status } = useAuth();
   const { data: shops = [], isLoading } = useSavedShops();
   const toggleSaved = useToggleSaved();
   const push = useToasts((s) => s.push);
 
+  if (status === 'idle' || status === 'loading') return <LoadingBlock />;
   if (!user) return <Navigate to="/login" replace />;
   if (isLoading) return <LoadingBlock label="Loading your saved shops…" />;
 
@@ -159,18 +160,20 @@ export function AboutPage() {
           kirana stores, tailors, salons, cafes, and independent specialists. For generations, local businesses
           have built personal relationships, trust, and community vitality.
         </p>
+        {/* Honest value props — no invented user or shop counts. A freshly
+            launched platform claiming "5,000+ shops" would mislead visitors. */}
         <div className="grid gap-6 sm:grid-cols-3 my-8 not-prose">
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-5 text-center">
-            <p className="text-3xl font-black text-blue-600">5,000+</p>
-            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">Verified Shops</p>
+            <p className="text-2xl font-black text-blue-600">Verified</p>
+            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">Every public listing is admin-checked</p>
           </div>
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-5 text-center">
-            <p className="text-3xl font-black text-blue-600">50,000+</p>
-            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">Happy Citizens</p>
+            <p className="text-2xl font-black text-blue-600">Free</p>
+            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">Listing for local business owners</p>
           </div>
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-5 text-center">
-            <p className="text-3xl font-black text-blue-600">100%</p>
-            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">Bhopal Local</p>
+            <p className="text-2xl font-black text-blue-600">Real</p>
+            <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">Prices confirmed by the shops themselves</p>
           </div>
         </div>
       </div>
@@ -181,30 +184,8 @@ export function AboutPage() {
 export function BlogPage() {
   useDocumentMeta('SHOPZY Stories & Local Bhopal Guide');
 
-  const posts = [
-    {
-      title: 'Top 10 Hidden Gem Cafes Around Upper Lake Bhopal',
-      date: 'Sept 15, 2026',
-      readTime: '4 min read',
-      tag: 'Food & Drinks',
-      excerpt: 'From cozy rooftop views along VIP Road to artisanal chai spots, discover the best places to unwind.',
-    },
-    {
-      title: 'Why Shopping Local Keeps ₹80 of Every ₹100 in Bhopal',
-      date: 'Sept 10, 2026',
-      readTime: '3 min read',
-      tag: 'Community',
-      excerpt: 'How choosing your local kirana and pharmacy directly supports neighbourhood schools, jobs, and parks.',
-    },
-    {
-      title: 'A Guide to Traditional Handloom & Zari Work in Chowk',
-      date: 'Sept 02, 2026',
-      readTime: '5 min read',
-      tag: 'Fashion',
-      excerpt: 'Discover Bhopal’s rich heritage of master artisans, fabrics, and embroidery that have flourished for decades.',
-    },
-  ];
-
+  // The previous build shipped three invented, back-dated articles that linked
+  // nowhere. An honest "coming soon" beats fake published content.
   return (
     <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
       <header className="mb-10 text-center">
@@ -216,29 +197,15 @@ export function BlogPage() {
         </p>
       </header>
 
-      <div className="grid gap-6 md:grid-cols-3">
-        {posts.map((post) => (
-          <article
-            key={post.title}
-            className="flex flex-col justify-between rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xs hover:shadow-md transition"
-          >
-            <div>
-              <span className="rounded-full bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400">
-                {post.tag}
-              </span>
-              <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-white leading-snug">
-                {post.title}
-              </h2>
-              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                {post.excerpt}
-              </p>
-            </div>
-            <div className="mt-6 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-100 dark:border-slate-800 pt-3">
-              <span>{post.date}</span>
-              <span>{post.readTime}</span>
-            </div>
-          </article>
-        ))}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-10 text-center">
+        <p className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Coming soon</p>
+        <h2 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">
+          Neighbourhood stories are on their way
+        </h2>
+        <p className="mx-auto mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+          We're writing up honest guides to Bhopal's markets, cafés and small businesses.
+          Until they're real, we won't pretend they're published.
+        </p>
       </div>
     </div>
   );
@@ -343,7 +310,7 @@ export function PrivacyPage() {
             We collect only what is strictly necessary to deliver local discovery and verified price comparison:
           </p>
           <ul className="list-disc pl-5 space-y-1 text-ink-600 dark:text-slate-400">
-            <li><strong>Account Data:</strong> Name, verified email, and 10-digit mobile number.</li>
+            <li><strong>Account Data:</strong> Name, email address, and 10-digit mobile number.</li>
             <li><strong>Location Data:</strong> Approximate or precise GPS coordinates (only when explicitly permitted by you) to calculate distances to nearby shops.</li>
             <li><strong>Usage & Search Analytics:</strong> Search queries and bookmark preferences, stored securely to recommend trending items.</li>
           </ul>
@@ -355,7 +322,7 @@ export function PrivacyPage() {
             We adhere to strict data security standards:
           </p>
           <ul className="list-disc pl-5 space-y-1 text-ink-600 dark:text-slate-400">
-            <li>All passwords are encrypted with bcrypt (work factor 12). Plain text passwords are never stored.</li>
+            <li>All passwords are hashed with bcrypt (work factor ≥ 10, 12 by default). Plain text passwords are never stored.</li>
             <li>JWT tokens feature automated rotation with single-use replay detection.</li>
             <li>We do not sell personal data, phone numbers, or browsing histories to third-party telemarketers.</li>
           </ul>
@@ -376,7 +343,7 @@ export function PrivacyPage() {
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4">
               <h3 className="font-semibold text-sm text-ink-900 dark:text-white">Right to Erasure (§12)</h3>
               <p className="mt-1 text-xs text-ink-500 dark:text-slate-400">
-                With a single tap on "Delete my account", your PII is permanently anonymized, and session credentials are wiped.
+                Deleting your account from settings permanently anonymizes your PII, hides your reviews and listings, and wipes all session credentials.
               </p>
             </div>
           </div>

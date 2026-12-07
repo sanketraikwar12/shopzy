@@ -10,14 +10,16 @@ import {
   Navigation,
   Phone,
   Share2,
+  Star,
   Store,
   Tag,
   ThumbsUp,
   Trash2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ShopCard } from '@/components/ShopCard';
+import { PriceFreshness, ReportPriceButton } from '@/components/PriceTrust';
 import {
   Badge,
   EmptyState,
@@ -89,6 +91,14 @@ export function ShopDetailPage() {
   const { data: similar = [] } = useSimilarShops(slug);
   const { data: saved = [] } = useSavedShops();
   const toggleSaved = useToggleSaved();
+
+  // A renamed shop still resolves through its retired slug. Replace the
+  // address with the canonical one so shares and bookmarks converge instead
+  // of keeping the stale URL alive forever.
+  const canonicalSlug = shop?.slug;
+  useEffect(() => {
+    if (canonicalSlug && canonicalSlug !== slug) navigate(`/shop/${canonicalSlug}`, { replace: true });
+  }, [canonicalSlug, slug, navigate]);
 
   const [tab, setTab] = useState<'prices' | 'reviews' | 'about'>('prices');
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -171,7 +181,7 @@ export function ShopDetailPage() {
           ? '/shops/lifecare.jpg'
           : shop.slug.includes('mobilehub')
             ? '/shops/mobilehub.jpg'
-            : CATEGORY_COVERS[shop.category] || '/categories/cat_food.jpg');
+            : CATEGORY_COVERS[shop.category]);
 
   function onSave() {
     if (!user) {
@@ -204,8 +214,14 @@ export function ShopDetailPage() {
         // User dismissed the sheet — fall through to clipboard.
       }
     }
-    await navigator.clipboard.writeText(url);
-    push('Link copied to clipboard', 'success');
+    // navigator.clipboard is undefined in insecure contexts and writeText can
+    // be denied by browser policy — fail with a toast, not an unhandled rejection.
+    try {
+      await navigator.clipboard.writeText(url);
+      push('Link copied to clipboard', 'success');
+    } catch {
+      push('Could not copy the link — copy it from the address bar', 'info');
+    }
   }
 
   return (
@@ -225,7 +241,15 @@ export function ShopDetailPage() {
       {/* --- Hero ------------------------------------------------------- */}
       <header className="card overflow-hidden">
         <div className="relative h-40 bg-stone-800 dark:bg-stone-900 border-b border-stone-700 sm:h-56 overflow-hidden">
-          <img src={coverSrc} alt={shop.name} className="size-full object-cover" />
+          {coverSrc ? (
+            <img src={coverSrc} alt={shop.name} className="size-full object-cover" />
+          ) : (
+            // Neutral placeholder for categories without a cover — never borrow
+            // another category's stock photo, which would misrepresent the shop.
+            <div className="flex size-full items-center justify-center">
+              <Store className="size-10 text-white/50" aria-hidden />
+            </div>
+          )}
           <div className="absolute right-3 top-3 flex gap-2">
             <button type="button" onClick={onShare} className="btn bg-white/90 dark:bg-slate-800/90 p-2 text-ink-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700" aria-label="Share">
               <Share2 size={16} />
@@ -490,7 +514,9 @@ export function ShopDetailPage() {
         </section>
       )}
 
-      <WriteReviewModal open={reviewOpen} onClose={() => setReviewOpen(false)} shop={shop} />
+      {/* Keyed by shop: navigating between shops reuses this component, and a
+          draft written for one shop must not carry over into another's form. */}
+      <WriteReviewModal key={shop.id} open={reviewOpen} onClose={() => setReviewOpen(false)} shop={shop} />
       <ClaimShopModal open={claimOpen} onClose={() => setClaimOpen(false)} shop={shop} />
     </div>
   );
@@ -530,7 +556,7 @@ function PriceList({ shop }: { shop: ShopDetail }) {
       ) : (
         Object.entries(groups).map(([group, items]) => (
           <section key={group} className="card overflow-hidden">
-            <h3 className="border-b border-ink-100 dark:border-slate-800 bg-ink-50 dark:bg-slate-850 px-5 py-3 text-sm font-semibold text-ink-800 dark:text-slate-200">{group}</h3>
+            <h3 className="border-b border-ink-100 dark:border-slate-800 bg-ink-50 dark:bg-slate-800/60 px-5 py-3 text-sm font-semibold text-ink-800 dark:text-slate-200">{group}</h3>
             <ul className="divide-y divide-ink-100 dark:divide-slate-800">
               {items.map((item) => (
                 <li key={item.id} className="flex items-start justify-between gap-4 px-5 py-3.5">
@@ -545,12 +571,14 @@ function PriceList({ shop }: { shop: ShopDetail }) {
                         {item.variants.map((v) => `${v.name} ${formatINR(v.price)}`).join(' · ')}
                       </p>
                     )}
-                    <Link
-                      to={`/compare?item=${encodeURIComponent(item.name)}`}
+                    <PriceFreshness confirmedAt={item.priceConfirmedAt} />
+                    {item.catalogId && <Link
+                      to={`/compare?item=${encodeURIComponent(item.name)}&catalog=${encodeURIComponent(item.catalogId)}`}
                       className="mt-1.5 inline-block text-xs font-medium text-brand-600 dark:text-brand-400 hover:text-brand-700 dark:hover:text-brand-300"
                     >
                       Compare this price nearby →
-                    </Link>
+                    </Link>}
+                    <div><ReportPriceButton shopId={shop.id} itemId={item.id} itemName={item.name} /></div>
                   </div>
 
                   <div className="shrink-0 text-right flex flex-col items-end">
@@ -805,7 +833,13 @@ function WriteReviewModal({ open, onClose, shop }: { open: boolean; onClose: () 
                 aria-pressed={rating === star}
                 className="p-1"
               >
-                <Stars value={rating >= star ? 5 : 0} size={24} />
+                {/* One icon per button. Rendering a full <Stars> group here
+                    produced 25 stars per row instead of a 5-star picker. */}
+                <Star
+                  size={24}
+                  aria-hidden
+                  className={clsx(rating >= star ? 'fill-amber-400 text-amber-400' : 'text-ink-300')}
+                />
               </button>
             ))}
           </div>
@@ -907,8 +941,24 @@ function ContactRow({ label, value, href }: { label: string; value: string; href
   );
 }
 
+/** Today's weekday in the shop's timezone (the server computes isOpenNow the
+ *  same way). Using the visitor's clock would highlight the wrong row for
+ *  anyone browsing from outside IST. */
+function currentDayIn(timezone?: string): string {
+  const fallback = DAY_ORDER[(new Date().getDay() + 6) % 7]; // JS Sunday=0 → Monday-first
+  if (!timezone) return fallback;
+  try {
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: timezone })
+      .format(new Date())
+      .toLowerCase();
+    return DAY_ORDER.includes(weekday) ? weekday : fallback;
+  } catch {
+    return fallback; // Unknown timezone string — degrade to the local day.
+  }
+}
+
 function HoursTable({ shop }: { shop: ShopDetail }) {
-  const today = DAY_ORDER[(new Date().getDay() + 6) % 7]; // JS Sunday=0 → our Monday-first order
+  const today = currentDayIn(shop.businessHours?.timezone);
 
   return (
     <ul className="space-y-1.5 text-sm">

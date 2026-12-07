@@ -3,20 +3,15 @@ import {
   BarChart3,
   Bookmark,
   ChevronDown,
-  Facebook,
   Heart,
-  Instagram,
-  Linkedin,
   LogOut,
   Menu,
   Moon,
   Search,
   Shield,
   Sun,
-  Twitter,
   User as UserIcon,
   X,
-  Youtube,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation as useRouterLocation, useNavigate } from 'react-router-dom';
@@ -258,6 +253,7 @@ function UserMenu() {
         className="flex items-center gap-2 rounded-full border border-slate-700/80 bg-slate-800/60 hover:bg-slate-700/60 p-1 pr-2.5 text-slate-200 transition"
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label="Account menu"
       >
         <span className="grid size-7 place-items-center rounded-full bg-sky-500 text-xs font-bold text-white">
           {initials(name)}
@@ -301,9 +297,13 @@ function UserMenu() {
             role="menuitem"
             onClick={async () => {
               setOpen(false);
-              await logout();
-              push('Signed out', 'success');
-              navigate('/');
+              try {
+                await logout();
+                push('Signed out', 'success');
+                navigate('/');
+              } catch {
+                push('Could not sign out. Please try again.', 'error');
+              }
             }}
             className="flex w-full items-center gap-2.5 border-t border-slate-800 px-4 py-2 text-left text-xs text-rose-400 hover:bg-rose-950/30"
           >
@@ -394,6 +394,20 @@ export function Layout() {
                 }
               >
                 Explore
+              </NavLink>
+
+              <NavLink
+                to="/compare"
+                className={({ isActive }) =>
+                  clsx(
+                    'relative py-2 text-[14px] transition-colors select-none',
+                    isActive
+                      ? 'text-sky-400 font-medium after:absolute after:-bottom-[19px] after:left-0 after:right-0 after:h-[2px] after:bg-sky-400 after:rounded-full'
+                      : 'text-slate-300 hover:text-white font-normal',
+                  )
+                }
+              >
+                Compare
               </NavLink>
             </nav>
           </div>
@@ -513,6 +527,19 @@ export function Layout() {
               >
                 Explore
               </NavLink>
+
+              <NavLink
+                to="/compare"
+                onClick={() => setMobileOpen(false)}
+                className={({ isActive }) =>
+                  clsx(
+                    'flex items-center justify-between rounded-xl px-3 py-2 text-sm font-medium transition',
+                    isActive ? 'bg-sky-500/15 text-sky-400 font-semibold' : 'text-slate-300 hover:bg-slate-800/60',
+                  )
+                }
+              >
+                Compare prices
+              </NavLink>
             </div>
           </nav>
         )}
@@ -531,7 +558,7 @@ export function Layout() {
 function Footer() {
   return (
     <footer className="mt-16 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 transition-colors">
-      <div className="mx-auto grid max-w-7xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-5 lg:px-8">
+      <div className="mx-auto grid max-w-7xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-4 lg:px-8">
         {/* Column 1: Brand */}
         <div className="md:col-span-1">
           <Link to="/" className="flex shrink-0 items-center gap-2.5" aria-label="Shopzy home">
@@ -551,6 +578,7 @@ function Footer() {
           <ul className="space-y-2">
             <li><Link to="/" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">Home</Link></li>
             <li><Link to="/search" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">Explore</Link></li>
+            <li><Link to="/compare" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">Compare prices</Link></li>
             <li><Link to="/categories" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">Categories</Link></li>
             <li><Link to="/register?role=owner" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">For Business</Link></li>
             <li><Link to="/about" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">About</Link></li>
@@ -582,59 +610,6 @@ function Footer() {
             <li><Link to="/privacy" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">Privacy Policy</Link></li>
             <li><Link to="/about" className="text-xs text-slate-600 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 transition-colors">FAQs</Link></li>
           </ul>
-        </div>
-
-        {/* Column 5: Stay Connected */}
-        <div>
-          <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">Stay Connected</h3>
-          <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">Follow us for updates</p>
-          <div className="flex items-center gap-2">
-            <a
-              href="https://instagram.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="grid size-8 place-items-center rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-pink-600 hover:bg-pink-50 dark:hover:bg-pink-950/40 transition"
-              aria-label="Instagram"
-            >
-              <Instagram size={15} />
-            </a>
-            <a
-              href="https://facebook.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="grid size-8 place-items-center rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition"
-              aria-label="Facebook"
-            >
-              <Facebook size={15} />
-            </a>
-            <a
-              href="https://x.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="grid size-8 place-items-center rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700 transition"
-              aria-label="Twitter / X"
-            >
-              <Twitter size={15} />
-            </a>
-            <a
-              href="https://linkedin.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="grid size-8 place-items-center rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition"
-              aria-label="LinkedIn"
-            >
-              <Linkedin size={15} />
-            </a>
-            <a
-              href="https://youtube.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="grid size-8 place-items-center rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition"
-              aria-label="YouTube"
-            >
-              <Youtube size={15} />
-            </a>
-          </div>
         </div>
       </div>
 

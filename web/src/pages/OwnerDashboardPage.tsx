@@ -73,7 +73,7 @@ export function OwnerDashboardPage() {
         <EmptyState
           icon={<Store className="size-8" />}
           title="You haven't listed a shop yet"
-          description="Publish your business with its price list and start appearing in local searches within minutes."
+          description="Publish your business with its price list. New listings are reviewed by a Super Admin before they appear in local searches."
           action={
             <button type="button" onClick={() => setCreateOpen(true)} className="btn-primary btn-md">
               <Plus size={16} aria-hidden />
@@ -133,14 +133,18 @@ export function OwnerDashboardPage() {
               {view === 'overview' ? (
                 <ShopOverview shop={selected} onEditPrices={() => setView('edit')} />
               ) : (
-                <ShopEditor shop={selected} />
+                <ShopEditor key={selected.id} shop={selected} />
               )}
             </>
           )}
         </>
       )}
 
+      {/* Keyed on open state: the wrapper stays mounted while closed, so without
+          the key a previously filled form (and its errors) would reappear the
+          next time the owner opens the dialog. */}
       <CreateShopModal
+        key={String(createOpen)}
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         onCreated={(id) => {
@@ -449,7 +453,7 @@ export function PhotoManager({ shop }: { shop: ShopDetail }) {
           <Images size={15} aria-hidden />
           Photos ({photos.length}/{MAX_PHOTOS})
         </h3>
-        <p className="text-xs text-ink-500">Shops with photos get noticeably more calls and visits.</p>
+        <p className="text-xs text-ink-500">Photos help customers recognise your shop before they visit.</p>
       </div>
 
       <div className="space-y-4 p-5">
@@ -610,6 +614,22 @@ function toDraft(schedule: Record<string, DaySchedule> | undefined): Record<DayK
   ) as Record<DayKey, DayDraft>;
 }
 
+/** Today's weekday in the shop's timezone — the server computes open/closed the
+ *  same way, so highlighting the visitor's local weekday would be wrong for
+ *  owners checking the dashboard from outside IST. */
+function currentDayIn(timezone?: string): DayKey {
+  const fallback = DAYS[(new Date().getDay() + 6) % 7].key; // JS Sunday=0 → Monday-first
+  if (!timezone) return fallback;
+  try {
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: timezone })
+      .format(new Date())
+      .toLowerCase();
+    return DAYS.find((d) => d.key === weekday)?.key ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 /** Exported so the admin panel can edit opening hours on any shop. */
 export function HoursCard({ shop }: { shop: ShopDetail }) {
   const updateShop = useUpdateShop(shop.id);
@@ -620,8 +640,7 @@ export function HoursCard({ shop }: { shop: ShopDetail }) {
   const [draft, setDraft] = useState<Record<DayKey, DayDraft>>(() => toDraft(schedule));
   const [error, setError] = useState('');
 
-  // JS Sunday=0 → our Monday-first order.
-  const todayKey = DAYS[(new Date().getDay() + 6) % 7].key;
+  const todayKey = currentDayIn(shop.businessHours?.timezone);
 
   function startEditing() {
     setDraft(toDraft(schedule));

@@ -1,9 +1,10 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from '@/lib/query-client';
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { Layout } from '@/components/Layout';
 import { LoadingBlock } from '@/components/ui';
-import { getAccessToken, setUnauthorizedHandler } from '@/lib/api';
+import { hasSessionCookie, setUnauthorizedHandler } from '@/lib/api';
 import { HomePage } from '@/pages/HomePage';
 import { useAuth, useToasts } from '@/store';
 
@@ -31,23 +32,6 @@ const PrivacyPage = lazy(() => import('@/pages/MiscPages').then((m) => ({ defaul
 const TermsPage = lazy(() => import('@/pages/MiscPages').then((m) => ({ default: m.TermsPage })));
 const NotFoundPage = lazy(() => import('@/pages/MiscPages').then((m) => ({ default: m.NotFoundPage })));
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 5 * 60 * 1000,
-      gcTime: 10 * 60 * 1000,
-      refetchOnWindowFocus: false,
-      retry: (failureCount, error) => {
-        // Never retry client errors — only transient network/server failures.
-        const status = (error as { status?: number })?.status;
-        if (status && status >= 400 && status < 500) return false;
-        return failureCount < 2;
-      },
-    },
-    mutations: { retry: false },
-  },
-});
-
 /** Blocks a route unless the signed-in user has one of the allowed roles. */
 function RequireRole({ roles, children }: { roles: string[]; children: React.ReactNode }) {
   const { user, status } = useAuth();
@@ -66,7 +50,7 @@ function SessionBootstrap({ children }: { children: React.ReactNode }) {
   const push = useToasts((s) => s.push);
 
   useEffect(() => {
-    if (getAccessToken()) void hydrate();
+    if (hasSessionCookie()) void hydrate();
     else setUser(null);
   }, [hydrate, setUser]);
 

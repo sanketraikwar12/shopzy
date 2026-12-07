@@ -38,20 +38,11 @@
         }
       }
     </script>
-    <!-- Inline theme initializer to prevent theme flicker -->
-    <script>
-      (function() {
-        try {
-          var t = localStorage.getItem('shopzy.theme');
-          if (t) {
-            var parsed = JSON.parse(t);
-            if (parsed && parsed.state && parsed.state.theme === 'dark') {
-              document.documentElement.classList.add('dark');
-            }
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <!-- Theme initializer to prevent theme flicker. External because the CSP
+         (vercel.json and server helmet) is script-src 'self' with no
+         'unsafe-inline', which would block an inline script and log a
+         violation on every load. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

@@ -9,6 +9,8 @@ import type {
   AdminUser,
   AuditEntry,
   Category,
+  CatalogEntry,
+  ComparisonStats,
   CategoryInput,
   PageMeta,
   PlatformAnalytics,
@@ -53,6 +55,12 @@ export const queryKeys = {
 };
 
 // --- Discovery ---------------------------------------------------------------
+
+function invalidatePublicShops(qc: ReturnType<typeof useQueryClient>) {
+  for (const key of ['shop', 'search', 'compare', 'categories', 'similar', 'saved-shops']) {
+    void qc.invalidateQueries({ queryKey: [key] });
+  }
+}
 
 export function useCategories() {
   return useQuery({
@@ -115,16 +123,21 @@ export function useSimilarShops(slug: string) {
   });
 }
 
-export function usePriceComparison(item: string, coords?: { lat: number; lng: number } | null, radius = 10) {
+export function useCatalog(category?: string) {
+  return useQuery({ queryKey: ['catalog', category], queryFn: async () => (await api.get<CatalogEntry[]>('/catalog', { category })).data });
+}
+
+export function usePriceComparison(item: string, coords?: { lat: number; lng: number } | null, radius = 10, catalogId?: string) {
   return useQuery({
-    queryKey: queryKeys.compare(item, radius, coords?.lat, coords?.lng),
+    queryKey: [...queryKeys.compare(item, radius, coords?.lat, coords?.lng), catalogId],
     queryFn: async () => {
       const res = await api.get<PriceComparisonRow[]>('/shops/compare', {
         item,
+        catalogId,
         radius,
         ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
       });
-      return { rows: res.data, stats: res.meta?.stats as { min: number; max: number; avg: number; count: number } };
+      return { rows: res.data, stats: res.meta?.stats as ComparisonStats, catalogOptions: (res.meta?.catalogOptions ?? []) as CatalogEntry[], selectedCatalog: res.meta?.selectedCatalog as CatalogEntry | null };
     },
     enabled: item.trim().length >= 2,
     staleTime: 2 * 60 * 1000,
@@ -229,7 +242,10 @@ export function useCreateShop() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: Record<string, unknown>) => (await api.post<ShopDetail>('/shops', input)).data,
-    onSuccess: () => void qc.invalidateQueries({ queryKey: queryKeys.myShops }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.myShops });
+      invalidatePublicShops(qc);
+    },
   });
 }
 
@@ -237,9 +253,9 @@ export function useUpdateShop(shopId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: Record<string, unknown>) => (await api.put<ShopDetail>(`/shops/${shopId}`, input)).data,
-    onSuccess: (shop) => {
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.myShops });
-      void qc.invalidateQueries({ queryKey: queryKeys.shopRoot(shop.slug) });
+      invalidatePublicShops(qc);
     },
   });
 }
@@ -313,6 +329,7 @@ export function useVerifyShop() {
       (await api.put(`/admin/shops/${id}/verify`, { status, rejectionReason })).data,
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin'] });
+      invalidatePublicShops(qc);
     },
   });
 }
@@ -321,7 +338,10 @@ export function useToggleFeatured() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => (await api.put(`/admin/shops/${id}/featured`)).data,
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin', 'shops'] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['admin', 'shops'] });
+      invalidatePublicShops(qc);
+    },
   });
 }
 
@@ -363,7 +383,7 @@ export function useToggleShopActive() {
     // search, so invalidate the whole admin tree plus the public lists.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin'] });
-      void qc.invalidateQueries({ queryKey: queryKeys.categories });
+      invalidatePublicShops(qc);
     },
   });
 }
@@ -375,7 +395,7 @@ export function useDeleteShop() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin'] });
       void qc.invalidateQueries({ queryKey: queryKeys.myShops });
-      void qc.invalidateQueries({ queryKey: queryKeys.categories });
+      invalidatePublicShops(qc);
     },
   });
 }
@@ -402,7 +422,8 @@ export function useModerateReview() {
     // public shop caches are stale too — not just the admin list.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin'] });
-      void qc.invalidateQueries({ queryKey: ['shop'] });
+      void qc.invalidateQueries({ queryKey: ['reviews'] });
+      invalidatePublicShops(qc);
     },
   });
 }

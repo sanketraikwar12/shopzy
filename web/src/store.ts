@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { api, setAccessToken } from '@/lib/api';
+import { api, setAccessToken, restoreAccessToken } from '@/lib/api';
+import { queryClient } from '@/lib/query-client';
 import type { User } from '@/types';
 
 interface AuthState {
@@ -14,7 +15,7 @@ interface AuthState {
     firstName: string;
     lastName?: string;
     role: 'customer' | 'owner';
-  }) => Promise<{ user: User; devCode?: string }>;
+  }) => Promise<{ user: User; devCode?: string; deliveryFailed?: boolean }>;
   logout: () => Promise<void>;
   hydrate: () => Promise<void>;
   setUser: (user: User | null) => void;
@@ -26,7 +27,11 @@ export const useAuth = create<AuthState>()((set, get) => ({
   user: null,
   status: 'idle',
 
-  setUser: (user) => set({ user, status: user ? 'authenticated' : 'anonymous' }),
+  setUser: (user) => {
+    if (get().user?.id !== user?.id) queryClient.clear();
+    if (!user) setAccessToken(null);
+    set({ user, status: user ? 'authenticated' : 'anonymous' });
+  },
 
   login: async (identifier, password) => {
     const res = await api.post<{ user: User; tokens: { accessToken: string } }>('/auth/login', {
@@ -34,27 +39,27 @@ export const useAuth = create<AuthState>()((set, get) => ({
       password,
     });
     setAccessToken(res.data.tokens.accessToken);
+    queryClient.clear();
     set({ user: res.data.user, status: 'authenticated' });
     return res.data.user;
   },
 
   register: async (input) => {
-    const res = await api.post<{ user: User; tokens: { accessToken: string }; otp?: { devCode?: string } }>(
+    const res = await api.post<{ user: User; tokens: { accessToken: string }; otp?: { devCode?: string; deliveryFailed?: boolean } }>(
       '/auth/register',
       input,
     );
     setAccessToken(res.data.tokens.accessToken);
+    queryClient.clear();
     set({ user: res.data.user, status: 'authenticated' });
-    return { user: res.data.user, devCode: res.data.otp?.devCode };
+    return { user: res.data.user, devCode: res.data.otp?.devCode, deliveryFailed: res.data.otp?.deliveryFailed };
   },
 
   logout: async () => {
-    try {
-      await api.post('/auth/logout');
-    } finally {
-      setAccessToken(null);
-      set({ user: null, status: 'anonymous' });
-    }
+    await api.post('/auth/logout');
+    queryClient.clear();
+    setAccessToken(null);
+    set({ user: null, status: 'anonymous' });
   },
 
   /**
@@ -68,8 +73,7 @@ export const useAuth = create<AuthState>()((set, get) => ({
     try {
       // Attempt silent token refresh from the httpOnly cookie first,
       // since the in-memory token is always null on page load.
-      const refreshRes = await api.post<{ tokens: { accessToken: string } }>('/auth/refresh');
-      setAccessToken(refreshRes.data.tokens.accessToken);
+      if (!await restoreAccessToken()) throw new Error('No active session');
 
       const res = await api.get<User>('/auth/me');
       set({ user: res.data, status: 'authenticated' });
@@ -121,7 +125,7 @@ export const useLocation = create<LocationState>()(
 
       detect: async () => {
         if (!('geolocation' in navigator)) {
-          set({ status: 'denied' });
+          set({ coords: BHOPAL, label: 'Bhopal', status: 'denied' });
           return;
         }
 
@@ -169,10 +173,14 @@ interface ToastState {
   dismiss: (id: string) => void;
 }
 
+// Toast ids only need to be unique within this tab, and `crypto.randomUUID` is
+// unavailable on plain-HTTP LAN demos, so a counter + timestamp is enough.
+let toastSeq = 0;
+
 export const useToasts = create<ToastState>()((set) => ({
   toasts: [],
   push: (message, variant = 'info') => {
-    const id = crypto.randomUUID();
+    const id = `toast-${Date.now()}-${(toastSeq += 1)}`;
     set((s) => ({ toasts: [...s.toasts, { id, message, variant }] }));
     setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), 4500);
   },

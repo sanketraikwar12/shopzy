@@ -151,14 +151,18 @@ export function LoginPage() {
         </Link>
       </p>
 
-      <details className="mt-5 rounded-xl border border-ink-200 dark:border-slate-800 bg-ink-50 dark:bg-slate-800/60 px-4 py-3 text-xs text-ink-600 dark:text-slate-400">
-        <summary className="cursor-pointer font-medium text-ink-700 dark:text-slate-200">Demo accounts</summary>
-        <ul className="mt-2 space-y-1 font-mono">
-          <li>admin@shopzy.in · Admin@1234</li>
-          <li>owner1@shopzy.in · Password@123</li>
-          <li>aditya.sharma@example.com · Password@123</li>
-        </ul>
-      </details>
+      {/* Seeded demo credentials must never ship to production: they would
+          advertise working admin/owner logins to every visitor. */}
+      {import.meta.env.DEV && (
+        <details className="mt-5 rounded-xl border border-ink-200 dark:border-slate-800 bg-ink-50 dark:bg-slate-800/60 px-4 py-3 text-xs text-ink-600 dark:text-slate-400">
+          <summary className="cursor-pointer font-medium text-ink-700 dark:text-slate-200">Demo accounts</summary>
+          <ul className="mt-2 space-y-1 font-mono">
+            <li>admin@shopzy.in · Admin@1234</li>
+            <li>owner1@shopzy.in · Password@123</li>
+            <li>aditya.sharma@example.com · Password@123</li>
+          </ul>
+        </details>
+      )}
     </AuthShell>
   );
 }
@@ -199,10 +203,11 @@ export function RegisterPage() {
     setFieldErrors({});
     setPending(true);
     try {
-      const { devCode } = await register(form);
+      const { devCode, deliveryFailed } = await register(form);
       push('Account created — welcome to SHOPZY!', 'success');
       // In development the API returns the OTP so phone verification is testable.
       if (devCode) push(`Your verification code is ${devCode}`, 'info');
+      if (deliveryFailed) push('Your account is ready, but the verification message could not be sent. Retry phone verification from your account.', 'info');
       navigate(form.role === 'owner' ? '/owner' : '/account');
     } catch (err) {
       if (err instanceof ApiError) {

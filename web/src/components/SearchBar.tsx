@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { ArrowRight, ChevronDown, Loader2, MapPin, Navigation, Search, Sparkles, Store, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useClickOutside, useDebounced } from '@/lib/hooks';
 import { useSuggestions, useTrending } from '@/lib/queries';
@@ -21,6 +21,10 @@ export function SearchBar({ initialValue = '', size = 'md', variant = 'default',
   const [activeIndex, setActiveIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+  // Unique per instance: aria-controls ids and the hero radius label must not
+  // collide if two search bars are ever mounted at once.
+  const suggestionsId = useId();
+  const heroRadiusId = useId();
 
   const { label: locationLabel, status: locationStatus, detect: detectLocation, radius, setRadius } = useLocation();
 
@@ -105,11 +109,11 @@ export function SearchBar({ initialValue = '', size = 'md', variant = 'default',
               }}
               onFocus={() => setOpen(true)}
               onKeyDown={onKeyDown}
-              placeholder="Search for salons, restaurants, groceries, services…"
+              placeholder="Search shops, services, products in Bhopal…"
               aria-label="Search shops and services"
               aria-expanded={open}
               aria-autocomplete="list"
-              aria-controls="search-suggestions"
+              aria-controls={suggestionsId}
               role="combobox"
               className="w-full bg-transparent pl-11 pr-8 py-3 text-sm sm:text-base text-ink-800 placeholder:text-ink-400 focus:outline-none"
             />
@@ -168,11 +172,11 @@ export function SearchBar({ initialValue = '', size = 'md', variant = 'default',
                     Location access was blocked. Showing results for Bhopal city centre.
                   </p>
                 )}
-                <label className="label mt-4" htmlFor="hero-radius-range">
+                <label className="label mt-4" htmlFor={heroRadiusId}>
                   Search radius: <span className="font-semibold text-brand-700">{radius} km</span>
                 </label>
                 <input
-                  id="hero-radius-range"
+                  id={heroRadiusId}
                   type="range"
                   min={1}
                   max={25}
@@ -226,7 +230,7 @@ export function SearchBar({ initialValue = '', size = 'md', variant = 'default',
               aria-label="Search shops and services"
               aria-expanded={open}
               aria-autocomplete="list"
-              aria-controls="search-suggestions"
+              aria-controls={suggestionsId}
               role="combobox"
               className={clsx(
                 'w-full rounded-2xl border border-ink-300 bg-white pl-11 pr-24 text-ink-800 shadow-sm',
@@ -265,13 +269,14 @@ export function SearchBar({ initialValue = '', size = 'md', variant = 'default',
 
       {open && options.length > 0 && (
         <ul
-          id="search-suggestions"
+          id={suggestionsId}
           role="listbox"
-          className="absolute inset-x-0 top-full z-30 mt-2 max-h-80 overflow-y-auto rounded-2xl border border-ink-200 bg-white py-1.5 shadow-xl"
+          className="absolute inset-x-0 top-full z-50 mt-2 max-h-[26rem] overflow-y-auto rounded-2xl border border-ink-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 shadow-2xl [scrollbar-width:thin]"
         >
           {showTrending && (
-            <li className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-400">
-              Trending in Bhopal
+            <li className="flex items-center gap-1.5 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-ink-400 dark:text-slate-400">
+              <Sparkles size={12} className="text-amber-500" />
+              <span>Trending in Bhopal</span>
             </li>
           )}
           {options.map((option, index) => (
@@ -281,16 +286,22 @@ export function SearchBar({ initialValue = '', size = 'md', variant = 'default',
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => choose(index)}
                 className={clsx(
-                  'flex w-full items-center gap-3 px-4 py-2.5 text-left',
-                  index === activeIndex ? 'bg-brand-50' : 'hover:bg-ink-50',
+                  'flex w-full items-center gap-3 px-4 py-2.5 text-left transition',
+                  index === activeIndex ? 'bg-brand-50 dark:bg-slate-800' : 'hover:bg-ink-50 dark:hover:bg-slate-800/60',
                 )}
               >
-                <span className="shrink-0 text-ink-400">
-                  {option.type === 'shop' ? <Store size={16} /> : option.type === 'trend' ? <Sparkles size={16} /> : <Search size={16} />}
+                <span className="shrink-0 text-ink-400 dark:text-slate-400">
+                  {option.type === 'shop' ? (
+                    <Store size={16} />
+                  ) : option.type === 'trend' ? (
+                    <Sparkles size={16} className="text-amber-500" />
+                  ) : (
+                    <Search size={16} />
+                  )}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium capitalize text-ink-800">{option.label}</span>
-                  <span className="block truncate text-xs capitalize text-ink-500">{option.sublabel}</span>
+                  <span className="block truncate text-sm font-medium capitalize text-ink-800 dark:text-slate-100">{option.label}</span>
+                  <span className="block truncate text-xs capitalize text-ink-500 dark:text-slate-400">{option.sublabel}</span>
                 </span>
               </button>
             </li>
@@ -306,6 +317,10 @@ export function LocationPicker({ className, pill, dark }: { className?: string; 
   const { label, status, detect, radius, setRadius } = useLocation();
   const [open, setOpen] = useState(false);
   const ref = useClickOutside<HTMLDivElement>(() => setOpen(false));
+  // The header and the mobile menu each render a picker; a hardcoded id made
+  // them collide whenever both were mounted, pointing the label at the wrong
+  // (hidden) slider.
+  const radiusId = useId();
 
   const displayCity = label ? (label.includes(',') ? label.split(',')[0].trim() : label) : 'Bhopal';
 
@@ -359,11 +374,11 @@ export function LocationPicker({ className, pill, dark }: { className?: string; 
             </p>
           )}
 
-          <label className={clsx('label mt-4', dark ? 'text-slate-200' : 'dark:text-slate-200')} htmlFor="radius-range">
+          <label className={clsx('label mt-4', dark ? 'text-slate-200' : 'dark:text-slate-200')} htmlFor={radiusId}>
             Search radius: <span className="font-semibold text-sky-400">{radius} km</span>
           </label>
           <input
-            id="radius-range"
+            id={radiusId}
             type="range"
             min={1}
             max={25}

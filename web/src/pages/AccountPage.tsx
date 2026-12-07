@@ -34,10 +34,11 @@ import {
 import { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { ShopCard } from '@/components/ShopCard';
-import { api, ApiError } from '@/lib/api';
+import { LoadingBlock } from '@/components/ui';
+import { api, ApiError, request, setAccessToken } from '@/lib/api';
 import { formatDate, initials } from '@/lib/format';
 import { useDocumentMeta } from '@/lib/hooks';
-import { useMyShops, useSavedShops } from '@/lib/queries';
+import { useMyShops, useSavedShops, useShopAnalytics } from '@/lib/queries';
 import { useAuth, useToasts } from '@/store';
 
 type TabId =
@@ -60,8 +61,36 @@ interface TabItem {
   badge?: number;
 }
 
+/** Real per-shop counters from GET /shops/:id/analytics. The old tab showed
+ *  hard-coded demo numbers, which owners would reasonably read as their own. */
+function ShopAnalyticsSummary({ shopId, shopName }: { shopId: string; shopName: string }) {
+  const { data, isLoading } = useShopAnalytics(shopId);
+  const totals: Record<string, number> = data?.totals ?? {};
+  const stats = [
+    { label: 'Shop Views', val: totals.views ?? 0 },
+    { label: 'Call Clicks', val: totals.callClicks ?? 0 },
+    { label: 'Directions', val: totals.directionClicks ?? 0 },
+    { label: 'Saves', val: totals.saveCount ?? 0 },
+  ];
+  return (
+    <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-5">
+      <strong className="block text-sm font-bold text-slate-900 dark:text-white">{shopName}</strong>
+      <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-4">
+        {stats.map((stat) => (
+          <div key={stat.label} className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-center">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{stat.label}</span>
+            <strong className="block text-2xl font-extrabold text-blue-600 dark:text-blue-400 mt-1">
+              {isLoading ? '…' : stat.val.toLocaleString()}
+            </strong>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function AccountPage() {
-  const { user, logout, setUser } = useAuth();
+  const { user, status, logout, setUser } = useAuth();
   const push = useToasts((s) => s.push);
   const navigate = useNavigate();
 
@@ -80,6 +109,9 @@ export function AccountPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletePending, setDeletePending] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Edit Profile Form State
   const [editFirstName, setEditFirstName] = useState(user?.profile?.firstName || '');
@@ -105,6 +137,7 @@ export function AccountPage() {
   const savedShopsQuery = useSavedShops();
   const myShopsQuery = useMyShops();
 
+  if (status === 'idle' || status === 'loading') return <LoadingBlock />;
   if (!user) return <Navigate to="/login" replace />;
 
   const fullName =
@@ -136,7 +169,6 @@ export function AccountPage() {
   const customerTabs: TabItem[] = [
     { id: 'profile', label: 'Profile', icon: UserIcon },
     { id: 'addresses', label: 'Addresses', icon: MapPin },
-    { id: 'orders', label: 'Orders', icon: ShoppingBag },
     { id: 'saved', label: 'Saved', icon: Heart, badge: user.savedShops?.length || 0 },
     { id: 'notifications', label: 'Notifications', icon: Bell },
     { id: 'security', label: 'Security', icon: ShieldCheck },
@@ -162,13 +194,19 @@ export function AccountPage() {
   }
 
   async function handleDeleteAccount() {
+    if (!deletePassword || deletePending) return;
+    setDeletePending(true);
+    setDeleteError('');
     try {
-      await api.del('/me/account');
-      await logout();
-      push('Your account and personal data have been permanently erased', 'success');
-      navigate('/');
-    } catch {
-      push('Could not delete account. Please try again.', 'error');
+      await request('/me/account', { method: 'DELETE', body: { password: deletePassword }, retryOnUnauthorized: false });
+      setUser(null);
+      setDeletePassword('');
+      push('Your account has been deleted', 'success');
+      navigate('/login', { replace: true });
+    } catch (error) {
+      setDeleteError(error instanceof ApiError ? error.message : 'Could not delete account. Please try again.');
+    } finally {
+      setDeletePending(false);
     }
   }
 
@@ -238,10 +276,11 @@ export function AccountPage() {
     e.preventDefault();
     setSecurityPending(true);
     try {
-      await api.post('/auth/change-password', {
+      const result = await api.post<{ tokens: { accessToken: string } }>('/auth/change-password', {
         currentPassword,
         newPassword,
       });
+      setAccessToken(result.data.tokens.accessToken);
       push('Password changed successfully. Other sessions logged out.', 'success');
       setCurrentPassword('');
       setNewPassword('');
@@ -455,7 +494,7 @@ export function AccountPage() {
                       {isOwner ? (
                         /* Small blue storefront icon badge overlapping on bottom-right as in owner reference */
                         <div
-                          title="Verified Owner"
+                          title="Shop owner"
                           className="absolute -bottom-1 -right-1 size-6 sm:size-7 rounded-full bg-blue-600 text-white grid place-items-center border-2 border-white dark:border-slate-900 shadow-xs"
                         >
                           <Store size={13} aria-hidden />
@@ -620,14 +659,12 @@ export function AccountPage() {
                           </div>
                           <span className="text-sm font-medium text-slate-500 dark:text-slate-400">Email Address</span>
                         </div>
-                        <div className="flex items-center justify-between sm:justify-start gap-3 flex-1 pl-12 sm:pl-0">
-                          <span className="text-sm font-medium text-slate-900 dark:text-white font-mono break-all">
-                            {user.email}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-400 px-2.5 py-0.5 text-xs font-semibold">
-                            <CheckCircle2 size={12} aria-hidden /> Verified
-                          </span>
-                        </div>
+                        {/* No email-verification badge: the API only verifies phone
+                            numbers (OTP), so claiming the email is verified would
+                            be untrue for every account. */}
+                        <span className="text-sm font-medium text-slate-900 dark:text-white font-mono break-all flex-1 pl-12 sm:pl-0">
+                          {user.email}
+                        </span>
                       </div>
 
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between py-3.5 gap-2">
@@ -739,9 +776,13 @@ export function AccountPage() {
               <button
                 type="button"
                 onClick={async () => {
-                  await logout();
-                  push('Signed out successfully', 'success');
-                  navigate('/');
+                  try {
+                    await logout();
+                    push('Signed out successfully', 'success');
+                    navigate('/');
+                  } catch {
+                    push('Could not sign out. Please try again.', 'error');
+                  }
                 }}
                 className="w-full flex items-center justify-between rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 text-left hover:border-slate-300 dark:hover:border-slate-700 transition-colors shadow-xs group"
               >
@@ -802,9 +843,26 @@ export function AccountPage() {
                           <p className="text-xs text-slate-500 mt-1">
                             {shop.location.address || `${shop.location.city}, ${shop.location.state}`}
                           </p>
-                          <span className="inline-block mt-2 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                            ● Active on SHOPZY Discovery
-                          </span>
+                          {/* Status must reflect verification — an unverified shop
+                              is not publicly discoverable, so claiming it is would
+                              send owners looking for customers that can't see them. */}
+                          {shop.isActive === false ? (
+                            <span className="inline-block mt-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              ● Paused — not shown to customers
+                            </span>
+                          ) : shop.verification.status === 'verified' ? (
+                            <span className="inline-block mt-2 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                              ● Live on SHOPZY Discovery
+                            </span>
+                          ) : shop.verification.status === 'rejected' ? (
+                            <span className="inline-block mt-2 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                              ● Verification rejected — see dashboard for the reason
+                            </span>
+                          ) : (
+                            <span className="inline-block mt-2 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                              ● Pending verification — not public yet
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -838,15 +896,15 @@ export function AccountPage() {
               <div className="mb-6">
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">Customer Orders & Inquiries</h2>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  Incoming customer leads, price checks, and pickup requests for your stores.
+                  SHOPZY doesn't broker orders — customers call or visit your shop directly.
                 </p>
               </div>
 
               <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center">
                 <ShoppingBag size={32} className="mx-auto text-slate-300 dark:text-slate-600 mb-2" />
-                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No pending inquiries</p>
+                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No in-app inquiries</p>
                 <p className="text-xs text-slate-500 mt-1">
-                  Customer click-to-call and direction requests are routed directly to your business phone.
+                  Calls and direction taps from your listing open on the customer's phone and reach you directly.
                 </p>
               </div>
             </div>
@@ -894,21 +952,17 @@ export function AccountPage() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                {[
-                  { label: 'Shop Views', val: '1,420+' },
-                  { label: 'Call Clicks', val: '184' },
-                  { label: 'Directions', val: '96' },
-                  { label: 'Search Saves', val: '48' },
-                ].map((stat, i) => (
-                  <div key={i} className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-center">
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{stat.label}</span>
-                    <strong className="block text-2xl font-extrabold text-blue-600 dark:text-blue-400 mt-1">
-                      {stat.val}
-                    </strong>
-                  </div>
-                ))}
-              </div>
+              {myShopsQuery.data && myShopsQuery.data.length > 0 ? (
+                <div className="space-y-4">
+                  {myShopsQuery.data.map((shop) => (
+                    <ShopAnalyticsSummary key={shop.id} shopId={shop.id} shopName={shop.name} />
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                  Analytics appear here once you add a shop listing.
+                </p>
+              )}
 
               <div className="mt-6 flex justify-end">
                 <Link to="/owner" className="btn-secondary btn-sm inline-flex items-center gap-1.5">
@@ -929,21 +983,29 @@ export function AccountPage() {
                 </p>
               </div>
 
+              {/* These preferences have no backend yet — rendering working-looking
+                  toggles that persist nothing would be a false promise. Disabled
+                  and labelled until the notification service ships. */}
               <div className="space-y-4 max-w-lg">
                 {[
-                  { title: 'New Customer Lead Alerts', desc: 'Instant SMS & push notifications when users view your phone number', checked: true },
-                  { title: 'Review Notifications', desc: 'Get alerted when a verified customer leaves feedback', checked: true },
-                  { title: 'Weekly Performance Digest', desc: 'Email summary of search impressions and competitor pricing', checked: true },
+                  { title: 'New Customer Lead Alerts', desc: 'Alerts when customers view or call your listing' },
+                  { title: 'Review Notifications', desc: 'An alert when a customer leaves feedback' },
+                  { title: 'Weekly Performance Digest', desc: 'Email summary of impressions and price reports' },
                 ].map((item, idx) => (
                   <label
                     key={idx}
-                    className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 p-4 hover:bg-slate-50 dark:hover:bg-slate-850 cursor-pointer"
+                    className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-800 p-4 opacity-80"
                   >
                     <div>
-                      <strong className="block text-sm font-bold text-slate-900 dark:text-white">{item.title}</strong>
+                      <span className="flex items-center gap-2">
+                        <strong className="block text-sm font-bold text-slate-900 dark:text-white">{item.title}</strong>
+                        <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Coming soon
+                        </span>
+                      </span>
                       <span className="block text-xs text-slate-500 mt-0.5">{item.desc}</span>
                     </div>
-                    <input type="checkbox" defaultChecked={item.checked} className="size-4 accent-blue-600 rounded" />
+                    <input type="checkbox" disabled className="size-4 accent-blue-600 rounded" />
                   </label>
                 ))}
               </div>
@@ -1100,21 +1162,27 @@ export function AccountPage() {
                 </p>
               </div>
 
+              {/* Same rule as the owner settings: no backend, so no fake toggles. */}
               <div className="space-y-4">
                 {[
-                  { title: 'New Local Offers', desc: 'Alerts when your favorite shops announce seasonal discounts', checked: true },
-                  { title: 'Price Drop Alerts', desc: 'Real-time updates when an item you compared drops in price', checked: true },
-                  { title: 'Community Reviews', desc: 'Helpful feedback replies on your verified local reviews', checked: false },
+                  { title: 'New Local Offers', desc: 'Alerts when your favourite shops announce offers' },
+                  { title: 'Price Drop Alerts', desc: 'Updates when an item you compared drops in price' },
+                  { title: 'Community Reviews', desc: 'Feedback replies on your verified local reviews' },
                 ].map((item, idx) => (
                   <label
                     key={idx}
-                    className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 p-4 hover:bg-slate-50 dark:hover:bg-slate-850 cursor-pointer"
+                    className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-800 p-4 opacity-80"
                   >
                     <div>
-                      <strong className="block text-sm font-bold text-slate-900 dark:text-white">{item.title}</strong>
+                      <span className="flex items-center gap-2">
+                        <strong className="block text-sm font-bold text-slate-900 dark:text-white">{item.title}</strong>
+                        <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Coming soon
+                        </span>
+                      </span>
                       <span className="block text-xs text-slate-500 mt-0.5">{item.desc}</span>
                     </div>
-                    <input type="checkbox" defaultChecked={item.checked} className="size-4 accent-blue-600 rounded" />
+                    <input type="checkbox" disabled className="size-4 accent-blue-600 rounded" />
                   </label>
                 ))}
               </div>
@@ -1127,7 +1195,7 @@ export function AccountPage() {
               <div className="mb-6">
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">Payment Methods</h2>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  SHOPZY enables direct in-store payments via UPI QR, Cash on Delivery, and merchant digital billing.
+                  SHOPZY takes no payments and charges no fees — you pay the shop directly, in store.
                 </p>
               </div>
 
@@ -1137,8 +1205,8 @@ export function AccountPage() {
                     <CreditCard size={20} />
                   </div>
                   <div>
-                    <strong className="block text-sm font-bold text-slate-900 dark:text-white">Direct Local Pay (UPI & COD)</strong>
-                    <span className="block text-xs text-slate-500">Pay directly to store owners without intermediary platform commissions</span>
+                    <strong className="block text-sm font-bold text-slate-900 dark:text-white">Pay the shop directly (UPI / Cash)</strong>
+                    <span className="block text-xs text-slate-500">No card details, wallet balance or platform commission involved</span>
                   </div>
                 </div>
                 <span className="text-xs font-semibold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-full">
@@ -1310,25 +1378,30 @@ export function AccountPage() {
       {/* MODAL 3: Delete Account Confirmation */}
       {deleteOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="w-full max-w-md rounded-2xl border border-rose-200 dark:border-rose-900 bg-white dark:bg-slate-900 p-6 shadow-xl">
+          <div role="dialog" aria-modal="true" aria-labelledby="delete-account-title" className="w-full max-w-md rounded-2xl border border-rose-200 dark:border-rose-900 bg-white dark:bg-slate-900 p-6 shadow-xl">
             <div className="flex items-center gap-3 text-rose-600">
               <div className="size-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 grid place-items-center">
                 <Trash2 size={20} />
               </div>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Delete SHOPZY Account?</h3>
+              <h3 id="delete-account-title" className="text-lg font-bold text-slate-900 dark:text-white">Delete SHOPZY Account?</h3>
             </div>
 
             <p className="mt-3 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              This action is permanent under the Digital Personal Data Protection Act. All your listings, reviews, bookmarks, and account data will be completely deleted from our databases.
+              Your profile will be anonymized, your listings and reviews hidden, and your saved shops and sessions removed. You cannot restore this account. Confirm with your current password.
             </p>
 
+            <label className="label mt-4" htmlFor="delete-account-password">Current password to delete account</label>
+            <input id="delete-account-password" className="input" type="password" autoComplete="current-password" maxLength={128} value={deletePassword} onChange={(event) => setDeletePassword(event.target.value)} />
+            {deleteError && <p role="alert" className="mt-2 text-sm text-rose-600">{deleteError}</p>}
+
             <div className="mt-6 flex justify-end gap-3">
-              <button type="button" onClick={() => setDeleteOpen(false)} className="btn-secondary btn-md">
+              <button type="button" disabled={deletePending} onClick={() => { setDeleteOpen(false); setDeletePassword(''); setDeleteError(''); }} className="btn-secondary btn-md">
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleDeleteAccount}
+                disabled={deletePending || !deletePassword}
                 className="btn btn-md bg-rose-600 hover:bg-rose-700 text-white font-semibold"
               >
                 Yes, Delete My Account

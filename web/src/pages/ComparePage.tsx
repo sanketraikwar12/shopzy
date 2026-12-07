@@ -1,25 +1,36 @@
 import clsx from 'clsx';
 import { ArrowDown, BadgeCheck, MapPin, Navigation, Phone, ScaleIcon, TrendingDown } from 'lucide-react';
-import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { EmptyState, LoadingBlock, OpenBadge, Stars } from '@/components/ui';
+import { EmptyState, ErrorState, LoadingBlock, OpenBadge, Stars } from '@/components/ui';
+import { PriceFreshness, ReportPriceButton } from '@/components/PriceTrust';
 import { track } from '@/lib/api';
 import { directionsUrl, formatDistance, formatINR, openStateLabel } from '@/lib/format';
 import { useDebounced, useDocumentMeta } from '@/lib/hooks';
-import { usePriceComparison } from '@/lib/queries';
+import { useCatalog, usePriceComparison } from '@/lib/queries';
 import { useLocation } from '@/store';
 
-const EXAMPLES = ['Haircut (Men)', 'Cappuccino', 'Monthly Membership', 'Aashirvaad Atta 5kg', 'Mobile Screen Replacement'];
+const EXAMPLES = [
+  'Haircut',
+  'Paneer Tikka Sandwich',
+  'Tata Salt',
+  'Toor Dal',
+  'Mobile Screen Replacement',
+  'Monthly Membership',
+  'Cappuccino',
+  'Atta',
+];
+const RADIUS_OPTIONS = [5, 10, 15, 25, 50] as const;
 
 export function ComparePage() {
   const [params, setParams] = useSearchParams();
-  const { coords, radius } = useLocation();
+  const { coords, radius, label, status, detect, setRadius, clear } = useLocation();
 
-  const initial = params.get('item') ?? '';
-  const [input, setInput] = useState(initial);
+  const input = params.get('item') ?? '';
+  const catalogId = params.get('catalog') ?? undefined;
   const debounced = useDebounced(input, 400);
 
-  const { data, isLoading, isFetching } = usePriceComparison(debounced, coords, Math.max(radius, 10));
+  const { data, isLoading, isFetching, isError, refetch } = usePriceComparison(debounced, coords, radius, catalogId);
+  const { data: allCatalog = [] } = useCatalog();
 
   useDocumentMeta(
     debounced ? `Compare "${debounced}" prices in Bhopal | SHOPZY` : 'Compare local prices in Bhopal | SHOPZY',
@@ -37,7 +48,7 @@ export function ComparePage() {
         </span>
         <h1 className="mt-4 text-3xl font-bold tracking-tight text-ink-900">Compare prices near you</h1>
         <p className="mx-auto mt-2 max-w-xl text-ink-500">
-          Type an item or service and see exactly what every shop around you charges for it.
+          Choose the same brand, size or service specification to compare listed prices fairly.
         </p>
       </header>
 
@@ -50,8 +61,8 @@ export function ComparePage() {
           type="search"
           value={input}
           onChange={(e) => {
-            setInput(e.target.value);
             const next = new URLSearchParams(params);
+            next.delete('catalog');
             if (e.target.value) next.set('item', e.target.value);
             else next.delete('item');
             setParams(next, { replace: true });
@@ -68,7 +79,6 @@ export function ComparePage() {
               key={example}
               type="button"
               onClick={() => {
-                setInput(example);
                 setParams(new URLSearchParams({ item: example }), { replace: true });
               }}
               className="rounded-full bg-ink-100 px-3 py-1 text-xs text-ink-600 transition hover:bg-brand-100 hover:text-brand-700"
@@ -81,30 +91,139 @@ export function ComparePage() {
         {!coords && (
           <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-xs text-amber-700">
             <MapPin size={12} aria-hidden />
-            Share your location to sort by distance and see how far each shop is.
+            Showing all listed locations. <button type="button" className="underline" disabled={status === 'locating'} onClick={() => void detect()}>Use my location</button>
           </p>
         )}
+        {coords && (
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-center text-xs text-ink-500">
+            <span>
+              Within {radius} km of {status === 'denied' ? 'Bhopal city centre' : label}
+              {status === 'denied' ? ' (location unavailable)' : ''}.
+            </span>
+            <label htmlFor="compare-radius" className="sr-only">
+              Search radius
+            </label>
+            <select
+              id="compare-radius"
+              value={radius}
+              onChange={(event) => setRadius(Number(event.target.value))}
+              className="rounded-lg border border-ink-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-xs text-ink-700 dark:text-slate-200"
+            >
+              {RADIUS_OPTIONS.map((km) => (
+                <option key={km} value={km}>
+                  {km} km
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={clear}
+              className="text-brand-600 dark:text-brand-400 hover:underline"
+            >
+              Show all locations
+            </button>
+          </div>
+        )}
+        {data && !isError && input === debounced && data.catalogOptions.length > 0 && <div className="mt-5">
+          <label htmlFor="comparison-catalog" className="label">Choose the exact item or service</label>
+          <select id="comparison-catalog" className="input" value={data.selectedCatalog?.id ?? ''} onChange={(event) => {
+            const next = new URLSearchParams(params);
+            if (event.target.value) next.set('catalog', event.target.value); else next.delete('catalog');
+            setParams(next, { replace: true });
+          }}>
+            <option value="">Select brand, size or service variant</option>
+            {data.catalogOptions.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+          </select>
+        </div>}
+        {data?.selectedCatalog && !isError && input === debounced && <p className="mt-3 text-sm text-ink-600">Comparing: <strong>{data.selectedCatalog.label}</strong><br />{data.selectedCatalog.variant}. Prices supplied by shop owners.</p>}
       </div>
 
       {/* --- Results ----------------------------------------------------- */}
       <div className="mt-8">
         {debounced.trim().length < 2 ? (
-          <EmptyState
-            icon={<ScaleIcon className="size-8" />}
-            title="Start typing to compare"
-            description="Enter at least 2 characters. We search every published price list nearby."
-          />
-        ) : isLoading ? (
+          <div className="space-y-6">
+            <EmptyState
+              icon={<ScaleIcon className="size-8" />}
+              title="Start typing to compare"
+              description="Enter at least 2 characters or pick an item from the shared catalog below."
+            />
+            {allCatalog.length > 0 && (
+              <section aria-label="Comparable catalog items">
+                <h2 className="mb-3 text-sm font-semibold text-ink-700 dark:text-slate-300">
+                  Browse comparable items ({allCatalog.length})
+                </h2>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {allCatalog.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() =>
+                        setParams(new URLSearchParams({ item: entry.name, catalog: entry.id }), { replace: true })
+                      }
+                      className="card p-3.5 text-left transition hover:border-brand-400 hover:shadow-sm"
+                    >
+                      <p className="text-sm font-semibold text-ink-900 dark:text-slate-100">{entry.label}</p>
+                      <p className="mt-0.5 text-xs text-ink-500 dark:text-slate-400">{entry.variant}</p>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        ) : isLoading || input !== debounced ? (
           <LoadingBlock label="Comparing prices…" />
+        ) : isError ? (
+          <ErrorState message="Could not load price comparisons. Please try again." onRetry={() => void refetch()} />
+        ) : !data?.selectedCatalog ? (
+          <EmptyState
+            title={data?.catalogOptions.length ? 'Choose an exact item above' : 'No catalog item matches yet'}
+            description="Different brands, sizes and services are compared separately. You can still browse custom items on shop pages."
+            action={
+              data?.catalogOptions.length ? (
+                <div className="mt-2 flex flex-wrap justify-center gap-2">
+                  {data.catalogOptions.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => {
+                        const next = new URLSearchParams(params);
+                        next.set('catalog', entry.id);
+                        setParams(next, { replace: true });
+                      }}
+                      className="rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-2 text-xs font-semibold text-brand-700 transition hover:bg-brand-100"
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <Link to={`/search?q=${encodeURIComponent(debounced.trim())}`} className="btn-primary btn-md">
+                  Search shops for "{debounced.trim()}"
+                </Link>
+              )
+            }
+          />
         ) : rows.length === 0 ? (
           <EmptyState
             icon={<ScaleIcon className="size-8" />}
-            title={`No shop nearby lists "${debounced}"`}
-            description="Try a shorter or more common term — for example 'haircut' instead of 'gents haircut deluxe'."
+            title={`No shop nearby lists "${data.selectedCatalog.label}"`}
+            description="No available prices match this exact specification in the selected area. Try expanding the radius or viewing all locations."
             action={
-              <Link to="/search" className="btn-primary btn-md">
-                Browse all shops
-              </Link>
+              <div className="flex flex-wrap justify-center gap-2">
+                {coords && radius < 25 && (
+                  <button type="button" onClick={() => setRadius(25)} className="btn-primary btn-md">
+                    Expand to 25 km
+                  </button>
+                )}
+                {coords && (
+                  <button type="button" onClick={clear} className="btn-secondary btn-md">
+                    Show all locations
+                  </button>
+                )}
+                <Link to="/search" className="btn-secondary btn-md">
+                  Browse all shops
+                </Link>
+              </div>
             }
           />
         ) : (
@@ -123,16 +242,27 @@ export function ComparePage() {
               </div>
             )}
 
-            <p className="mb-3 flex items-center gap-1.5 text-sm text-ink-500">
-              <ArrowDown size={14} aria-hidden />
-              {stats?.count} shop{stats?.count === 1 ? '' : 's'} listed, cheapest first
+            <p className="mb-3 flex flex-wrap items-center gap-2 text-sm text-ink-500">
+              <span className="inline-flex items-center gap-1.5">
+                <ArrowDown size={14} aria-hidden />
+                Showing {rows.length} of {stats?.count} matching shop{stats?.count === 1 ? '' : 's'}, cheapest first. Statistics cover all matching shops.
+              </span>
               {isFetching && <span className="text-ink-400">· updating…</span>}
+              {coords && rows.length === 1 && radius < 25 && (
+                <button
+                  type="button"
+                  onClick={() => setRadius(25)}
+                  className="text-xs font-medium text-brand-600 hover:underline"
+                >
+                  Expand radius to 25 km to compare more shops
+                </button>
+              )}
             </p>
 
             <ol className="space-y-3">
               {rows.map((row, index) => (
                 <li
-                  key={`${row.shop.id}-${row.item.name}`}
+                  key={`${row.shop.id}-${row.item.id}`}
                   className={clsx(
                     'card flex flex-col gap-4 p-5 sm:flex-row sm:items-center',
                     row.isCheapest && 'ring-2 ring-emerald-400',
@@ -161,6 +291,8 @@ export function ComparePage() {
                       {row.item.name}
                       {row.item.unit && <span className="text-ink-400"> · {row.item.unit}</span>}
                     </p>
+                    <PriceFreshness confirmedAt={row.item.priceConfirmedAt} />
+                    <ReportPriceButton shopId={row.shop.id} itemId={row.item.id} itemName={row.item.name} />
 
                     <div className="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
                       {row.shop.ratings.total > 0 && <Stars value={row.shop.ratings.average} size={12} showValue />}
@@ -181,9 +313,9 @@ export function ComparePage() {
                       </p>
                       {row.isCheapest ? (
                         <span className="chip bg-emerald-100 text-emerald-800">Best price</span>
-                      ) : row.savingsVsMax > 0 ? (
+                      ) : stats && row.item.price > stats.min ? (
                         <p className="text-xs text-ink-400">
-                          +{formatINR(row.item.price - (stats?.min ?? 0))} vs cheapest
+                          +{formatINR(row.item.price - stats.min)} vs cheapest
                         </p>
                       ) : null}
                     </div>

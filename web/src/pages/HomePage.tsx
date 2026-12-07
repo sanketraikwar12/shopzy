@@ -16,7 +16,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { CategoryIcon } from '@/components/CategoryIcon';
 import { SearchBar } from '@/components/SearchBar';
 import { ShopCard } from '@/components/ShopCard';
-import { EmptyState, ShopCardSkeleton } from '@/components/ui';
+import { EmptyState, ErrorState, ShopCardSkeleton } from '@/components/ui';
 import { useDocumentMeta } from '@/lib/hooks';
 import { useCategories, useSearch, useToggleSaved, useSavedShops } from '@/lib/queries';
 import { useAuth, useLocation, useToasts } from '@/store';
@@ -24,7 +24,6 @@ import { useAuth, useLocation, useToasts } from '@/store';
 interface CategoryConfig {
   slug: string;
   name: string;
-  countText: string;
   image: string;
   iconBg: string;
   iconText: string;
@@ -35,7 +34,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'restaurants',
     name: 'Restaurants & Cafes',
-    countText: '120+ shops',
     image: '/categories/cat_food.jpg',
     iconBg: 'bg-amber-100 dark:bg-amber-950/60',
     iconText: 'text-amber-600 dark:text-amber-400',
@@ -44,7 +42,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'grocery',
     name: 'Grocery & Kirana',
-    countText: '85+ shops',
     image: '/categories/cat_grocery.jpg',
     iconBg: 'bg-emerald-100 dark:bg-emerald-950/60',
     iconText: 'text-emerald-600 dark:text-emerald-400',
@@ -53,7 +50,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'salons',
     name: 'Salons & Spa',
-    countText: '60+ shops',
     image: '/categories/cat_salon.jpg',
     iconBg: 'bg-rose-100 dark:bg-rose-950/60',
     iconText: 'text-rose-500 dark:text-rose-400',
@@ -62,7 +58,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'gyms',
     name: 'Gym & Fitness',
-    countText: '45+ shops',
     image: '/categories/cat_gym.jpg',
     iconBg: 'bg-sky-100 dark:bg-sky-950/60',
     iconText: 'text-sky-600 dark:text-sky-400',
@@ -71,7 +66,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'electronics',
     name: 'Electronics & Repair',
-    countText: '70+ shops',
     image: '/categories/cat_tech.jpg',
     iconBg: 'bg-purple-100 dark:bg-purple-950/60',
     iconText: 'text-purple-600 dark:text-purple-400',
@@ -80,7 +74,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'healthcare',
     name: 'Healthcare & Pharmacy',
-    countText: '35+ shops',
     image: '/categories/cat_health.jpg',
     iconBg: 'bg-teal-100 dark:bg-teal-950/60',
     iconText: 'text-teal-600 dark:text-teal-400',
@@ -89,7 +82,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'home-services',
     name: 'Home Services',
-    countText: '55+ shops',
     image: '/categories/cat_repair.jpg',
     iconBg: 'bg-orange-100 dark:bg-orange-950/60',
     iconText: 'text-orange-600 dark:text-orange-400',
@@ -98,7 +90,6 @@ const CATEGORIES_CONFIG: CategoryConfig[] = [
   {
     slug: 'fashion',
     name: 'Fashion & Apparel',
-    countText: '90+ shops',
     image: '/categories/cat_fashion.jpg',
     iconBg: 'bg-pink-100 dark:bg-pink-950/60',
     iconText: 'text-pink-600 dark:text-pink-400',
@@ -114,7 +105,7 @@ export function HomePage() {
 
   const navigate = useNavigate();
   const { coords, radius } = useLocation();
-  const { isLoading: categoriesLoading } = useCategories();
+  const { data: categories = [], isLoading: categoriesLoading, isError: categoriesError, refetch: refetchCategories } = useCategories();
   const user = useAuth((s) => s.user);
   const { data: saved = [] } = useSavedShops();
   const toggleSaved = useToggleSaved();
@@ -122,7 +113,7 @@ export function HomePage() {
 
   const savedIds = new Set(saved.map((s) => s.id));
 
-  const { data: featured, isLoading: featuredLoading } = useSearch({
+  const { data: featured, isLoading: featuredLoading, isError: featuredError, refetch: refetchFeatured } = useSearch({
     ...(coords ? { lat: coords.lat, lng: coords.lng, radius } : {}),
     sort: 'popularity',
     limit: 4,
@@ -142,23 +133,24 @@ export function HomePage() {
   return (
     <>
       {/* --- Hero Section ----------------------------------------------- */}
-      <section className="relative overflow-hidden bg-[#031326] text-white">
-        {/* Background Image: Scenic Bhopal Upper Lake Panorama */}
-        <div
-          className="absolute inset-0 bg-cover bg-no-repeat bg-right lg:bg-center"
-          style={{ backgroundImage: `url('/bhopal_hero.jpg')` }}
-          aria-hidden
-        />
+      <section className="relative bg-[#031326] text-white">
+        {/* Background wrapper that clips the background image & overlay */}
+        <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden>
+          {/* Background Image: Scenic Bhopal Upper Lake Panorama */}
+          <div
+            className="absolute inset-0 bg-cover bg-no-repeat bg-right lg:bg-center"
+            style={{ backgroundImage: `url('/bhopal_hero.jpg')` }}
+          />
 
-        {/* Navy Gradient Overlay: smooth fade to reveal Bhopal architecture & lake */}
-        <div
-          className="absolute inset-0"
-          style={{
-            background:
-              'linear-gradient(90deg, rgba(3,19,38,0.98) 0%, rgba(4,26,53,0.93) 38%, rgba(5,34,68,0.78) 60%, rgba(5,34,68,0.22) 82%, rgba(5,34,68,0.08) 100%)',
-          }}
-          aria-hidden
-        />
+          {/* Navy Gradient Overlay: smooth fade to reveal Bhopal architecture & lake */}
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(3,19,38,0.98) 0%, rgba(4,26,53,0.93) 38%, rgba(5,34,68,0.78) 60%, rgba(5,34,68,0.22) 82%, rgba(5,34,68,0.08) 100%)',
+            }}
+          />
+        </div>
 
         {/* Top-Right Handwritten Script Branding Callout */}
         <div className="absolute top-6 right-6 lg:top-8 lg:right-12 text-right hidden sm:block pointer-events-none select-none -rotate-2 z-10">
@@ -226,7 +218,7 @@ export function HomePage() {
           </Link>
         </div>
 
-        {categoriesLoading ? (
+        {categoriesError ? <ErrorState message="Could not load categories." onRetry={() => void refetchCategories()} /> : categoriesLoading ? (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
             {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="skeleton h-44 rounded-2xl" />
@@ -234,7 +226,9 @@ export function HomePage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
-            {CATEGORIES_CONFIG.map((cat) => (
+            {categories.map((category) => {
+              const cat = CATEGORIES_CONFIG.find((entry) => entry.slug === category.slug) ?? { slug: category.slug, name: category.name, image: '/storefront_cta.jpg', icon: category.icon, iconBg: 'bg-blue-100', iconText: 'text-blue-600' };
+              return (
               <Link
                 key={cat.slug}
                 to={`/search?category=${cat.slug}`}
@@ -262,14 +256,14 @@ export function HomePage() {
                     <CategoryIcon name={cat.icon} className="size-4.5" />
                   </span>
                   <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 line-clamp-1 leading-tight group-hover:text-blue-600 transition-colors">
-                    {cat.name}
+                    {category.name}
                   </span>
                   <span className="mt-2 rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                    {cat.countText}
+                    {category.shopCount} shop{category.shopCount === 1 ? '' : 's'}
                   </span>
                 </div>
               </Link>
-            ))}
+            ); })}
           </div>
         )}
       </section>
@@ -282,7 +276,7 @@ export function HomePage() {
               Popular Near You
             </h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Top-rated businesses within 10 km of your location.
+              {coords ? `Popular businesses within ${radius} km of your selected location.` : 'Popular businesses listed on SHOPZY.'}
             </p>
           </div>
           <Link to="/search?sort=popularity" className="shrink-0 text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400">
@@ -290,7 +284,9 @@ export function HomePage() {
           </Link>
         </div>
 
-        {featuredLoading ? (
+        {featuredError ? (
+          <ErrorState message="Could not load popular shops." onRetry={() => void refetchFeatured()} />
+        ) : featuredLoading ? (
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <ShopCardSkeleton key={i} />
@@ -365,6 +361,9 @@ export function HomePage() {
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
                   Check prices, reviews, opening hours and more.
                 </p>
+                <Link to="/compare" className="mt-1.5 inline-flex text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400">
+                  Compare prices side by side →
+                </Link>
               </div>
             </div>
 
@@ -509,9 +508,9 @@ export function HomePage() {
                 <Users size={18} />
               </span>
               <div>
-                <p className="text-sm sm:text-base font-extrabold tracking-tight text-white leading-none">10,000+</p>
+                <p className="text-sm sm:text-base font-extrabold tracking-tight text-white leading-none">Local discovery</p>
                 <p className="text-[10px] text-slate-200 leading-tight mt-1 font-medium">
-                  Local Customers<br />Searching Daily
+                  Help nearby customers<br />find your shop
                 </p>
               </div>
             </div>

@@ -58,18 +58,7 @@ export function ShopCard({ shop, onSave, isSaved, compact, position }: Props) {
           ? '/shops/lifecare.jpg'
           : shop.slug.includes('mobilehub')
             ? '/shops/mobilehub.jpg'
-            : CATEGORY_COVERS[shop.category] || '/categories/cat_food.jpg');
-
-  // Specific demo discounts matching reference design
-  const customBadge = shop.slug.includes('sagar-gaire')
-    ? { text: '10% OFF', bg: 'bg-rose-500' }
-    : shop.slug.includes('lifecare')
-      ? { text: '15% OFF', bg: 'bg-rose-500' }
-      : shop.slug.includes('mobilehub')
-        ? { text: '₹250 OFF', bg: 'bg-purple-600' }
-        : shop.slug.includes('cafe-kabuli')
-          ? { text: 'Buy 1 Get 1', bg: 'bg-rose-500' }
-          : null;
+            : CATEGORY_COVERS[shop.category]);
 
   return (
     <article
@@ -101,12 +90,9 @@ export function ShopCard({ shop, onSave, isSaved, compact, position }: Props) {
                 Featured
               </span>
             )}
-            {customBadge && (
-              <span className={clsx('rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm', customBadge.bg)}>
-                {customBadge.text}
-              </span>
-            )}
-            {!customBadge && shop.offerCount > 0 && shop.topOffer && (
+            {/* Real offers only. Hardcoded per-slug badges ("10% OFF" etc.)
+                claimed discounts the shops never published — deceptive. */}
+            {shop.offerCount > 0 && shop.topOffer && (
               <Badge variant="danger">
                 <Tag size={11} aria-hidden />
                 {discountLabel(shop.topOffer.discountType, shop.topOffer.discountValue)}
@@ -143,15 +129,22 @@ export function ShopCard({ shop, onSave, isSaved, compact, position }: Props) {
           </h3>
         </Link>
 
-        {/* Rating line */}
+        {/* Rating line — show real aggregates only; a fabricated score on a
+            brand-new shop would mislead customers about reviews it never had. */}
         <div className="flex items-center gap-2 text-xs">
-          <div className="flex items-center gap-1 font-bold text-amber-600 dark:text-amber-400">
-            <Star size={14} className="fill-amber-400 text-amber-400" aria-hidden />
-            <span>{shop.ratings.average > 0 ? shop.ratings.average.toFixed(1) : '4.2'}</span>
-          </div>
-          <span className="text-ink-400 dark:text-slate-500">
-            ({shop.ratings.total > 0 ? shop.ratings.total : 48} reviews)
-          </span>
+          {shop.ratings.total > 0 ? (
+            <>
+              <div className="flex items-center gap-1 font-bold text-amber-600 dark:text-amber-400">
+                <Star size={14} className="fill-amber-400 text-amber-400" aria-hidden />
+                <span>{shop.ratings.average.toFixed(1)}</span>
+              </div>
+              <span className="text-ink-400 dark:text-slate-500">
+                ({shop.ratings.total} {shop.ratings.total === 1 ? 'review' : 'reviews'})
+              </span>
+            </>
+          ) : (
+            <span className="text-ink-400 dark:text-slate-500">New · No reviews yet</span>
+          )}
         </div>
 
         {/* Category & Location */}

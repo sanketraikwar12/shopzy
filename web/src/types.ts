@@ -76,6 +76,8 @@ export interface ShopCard {
 
 export interface PriceItem {
   id: string;
+  catalogId?: string;
+  priceConfirmedAt?: string;
   name: string;
   description?: string;
   price: number;
@@ -97,6 +99,8 @@ export interface Offer {
   maxDiscount?: number;
   code?: string;
   validUntil?: string;
+  /** Present on raw `allOffers` entries; owners see deactivated offers too. */
+  isActive?: boolean;
 }
 
 export interface DaySchedule {
@@ -167,9 +171,40 @@ export interface Suggestion {
   rating?: number;
 }
 
+export interface CatalogEntry {
+  id: string;
+  name: string;
+  kind: 'product' | 'service';
+  category: string;
+  brand: string;
+  quantity: number;
+  unit: string;
+  variant: string;
+  label: string;
+}
+
+export interface ComparisonStats {
+  min: number;
+  max: number;
+  avg: number;
+  count: number;
+  displayedCount: number;
+  scope: 'all_matching_shops';
+}
+
+export interface PriceReport {
+  id: string;
+  itemId: string;
+  itemName: string;
+  listedPrice: number;
+  observedPrice?: number;
+  reason: string;
+  createdAt: string;
+}
+
 export interface PriceComparisonRow {
   shop: ShopCard;
-  item: { name: string; price: number; comparePrice?: number; unit?: string; description?: string };
+  item: { id: string; catalogId: string; priceConfirmedAt?: string; name: string; price: number; comparePrice?: number; unit?: string; description?: string };
   savingsVsMax: number;
   isCheapest: boolean;
 }

@@ -1,15 +1,18 @@
 import clsx from 'clsx';
 import { Check, Plus, Save, Tag, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { FieldError, Spinner } from '@/components/ui';
+import { FieldError, Spinner, ErrorState } from '@/components/ui';
+import { OwnerPriceTrust, PriceFreshness } from '@/components/PriceTrust';
 import { ApiError } from '@/lib/api';
-import { useCategories, useUpdateShop } from '@/lib/queries';
+import { useCatalog, useCategories, useUpdateShop } from '@/lib/queries';
 import { useToasts } from '@/store';
 import type { Offer, PriceItem, ShopDetail } from '@/types';
 
 /** Editable row shape. `id` is absent for rows added in this session. */
 interface ItemDraft {
   id?: string;
+  catalogId?: string;
+  priceConfirmedAt?: string;
   name: string;
   price: string;
   comparePrice: string;
@@ -18,6 +21,9 @@ interface ItemDraft {
 }
 
 interface OfferDraft {
+  /** Stored offer this draft came from, so hidden fields survive a save. */
+  source?: Offer;
+  isActive: boolean;
   title: string;
   discountType: Offer['discountType'];
   discountValue: string;
@@ -28,6 +34,8 @@ interface OfferDraft {
 function toItemDrafts(items: PriceItem[]): ItemDraft[] {
   return items.map((i) => ({
     id: i.id,
+    catalogId: i.catalogId,
+    priceConfirmedAt: i.priceConfirmedAt,
     name: i.name,
     price: String(i.price),
     comparePrice: i.comparePrice === undefined ? '' : String(i.comparePrice),
@@ -38,6 +46,8 @@ function toItemDrafts(items: PriceItem[]): ItemDraft[] {
 
 function toOfferDrafts(offers: Offer[]): OfferDraft[] {
   return offers.map((o) => ({
+    source: o,
+    isActive: o.isActive ?? true,
     title: o.title,
     discountType: o.discountType,
     discountValue: String(o.discountValue),
@@ -56,6 +66,7 @@ function toOfferDrafts(offers: Offer[]): OfferDraft[] {
  */
 export function ShopEditor({ shop }: { shop: ShopDetail }) {
   const { data: categories = [] } = useCategories();
+  const catalog = useCatalog(shop.category);
   const updateShop = useUpdateShop(shop.id);
   const push = useToasts((s) => s.push);
 
@@ -74,6 +85,7 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
   });
   const [features, setFeatures] = useState<Record<string, boolean>>({ ...shop.features });
   const [items, setItems] = useState<ItemDraft[]>(() => toItemDrafts(shop.pricing.items));
+  const [savedItems, setSavedItems] = useState<ItemDraft[]>(() => toItemDrafts(shop.pricing.items));
   const [offers, setOffers] = useState<OfferDraft[]>(() => toOfferDrafts(shop.allOffers ?? shop.offers));
   const [activeSaving, setActiveSaving] = useState<'basics' | 'items' | 'offers' | null>(null);
   const [savedSection, setSavedSection] = useState<'basics' | 'items' | 'offers' | null>(null);
@@ -90,7 +102,8 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
     setActiveSaving(section);
 
     updateShop.mutate(payload, {
-      onSuccess: () => {
+      onSuccess: (updated) => {
+        if (section === 'items') { setItems(toItemDrafts(updated.pricing.items)); setSavedItems(toItemDrafts(updated.pricing.items)); }
         setActiveSaving(null);
         setSavedSection(section);
         push(successMessage, 'success');
@@ -138,10 +151,26 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
       return;
     }
 
+    // A blank "Was" price is fine, but garbage must be caught here: it would be
+    // sent as NaN → JSON null, and Zod's coerce turns null into ₹0 — silently
+    // publishing a deceptive "was ₹0" strikethrough on the public page.
+    const badCompare = cleaned.find(
+      (i) => i.comparePrice.trim() !== '' && (Number.isNaN(Number(i.comparePrice)) || Number(i.comparePrice) < 0),
+    );
+    if (badCompare) {
+      const msg = `"${badCompare.name}" has an invalid "Was" price. Enter a number or leave it blank.`;
+      setError(msg);
+      setSectionErrors((prev) => ({ ...prev, items: msg }));
+      return;
+    }
+
     save(
       'items',
       {
         items: cleaned.map((i) => ({
+          ...shop.pricing.items.find((original) => original.id === i.id),
+          id: i.id,
+          catalogId: i.catalogId,
           name: i.name.trim(),
           price: Number(i.price),
           comparePrice: i.comparePrice === '' ? undefined : Number(i.comparePrice),
@@ -177,12 +206,16 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
       'offers',
       {
         offers: cleaned.map((o) => ({
+          // Offers are a whole-array replacement, but this UI only edits a few
+          // fields. Spread the stored offer first so description, minOrderValue,
+          // maxDiscount, validFrom and usageLimit survive the save.
+          ...(o.source ?? {}),
           title: o.title.trim(),
           discountType: o.discountType,
           discountValue: Number(o.discountValue),
           code: o.code || undefined,
           validUntil: o.validUntil || undefined,
-          isActive: true,
+          isActive: o.isActive,
         })),
       },
       `Offers saved — ${cleaned.length} offer(s).`,
@@ -397,7 +430,7 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
                 <Check size={15} className="stroke-[2.5]" aria-hidden /> Details saved successfully!
               </span>
             ) : (
-              <span>Changes are published instantly to the local search catalog.</span>
+              <span>Changes are saved immediately. Renaming or changing the address/category re-enters verification.</span>
             )}
           </div>
 
@@ -439,7 +472,7 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
           <div>
             <h3 className="text-sm font-semibold text-ink-900">Price list ({items.length})</h3>
             <p className="mt-0.5 text-xs text-ink-500">
-              Items with the same name across shops make price comparison work.
+              Link each item to its exact brand, size or service specification to include it in comparisons. Custom items stay in your price list.
             </p>
           </div>
           <button
@@ -454,6 +487,7 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
           </button>
         </div>
 
+        {catalog.isError && <ErrorState message="Could not load the shared catalog." onRetry={() => void catalog.refetch()} />}
         {items.length === 0 ? (
           <p className="rounded-xl bg-ink-50 px-4 py-6 text-center text-sm text-ink-500">
             No items yet. A price list is what makes this shop appear in comparisons.
@@ -462,12 +496,25 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
           <ul className="space-y-2">
             {items.map((item, idx) => (
               <li key={item.id ?? `new-${idx}`} className="grid gap-2 rounded-xl bg-ink-50 p-3 sm:grid-cols-12">
+                <div className="sm:col-span-12">
+                  <label className="label text-xs" htmlFor={`catalog-item-${idx}`}>Compare as</label>
+                  <select id={`catalog-item-${idx}`} className="input" value={item.catalogId ?? ''} disabled={catalog.isLoading || catalog.isError} onChange={(event) => {
+                    const selected = catalog.data?.find((entry) => entry.id === event.target.value);
+                    setItems((rows) => rows.map((row, index) => index === idx ? { ...row, catalogId: selected?.id, name: selected?.label ?? row.name, unit: selected ? `${selected.quantity} ${selected.unit}` : row.unit } : row));
+                  }}>
+                    <option value="">Custom item — not included in comparisons</option>
+                    {(catalog.data ?? []).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                  </select>
+                  {item.catalogId && <p className="mt-1 text-xs text-ink-500">{catalog.data?.find((entry) => entry.id === item.catalogId)?.variant}</p>}
+                  <PriceFreshness confirmedAt={item.priceConfirmedAt} />
+                </div>
                 <div className="sm:col-span-4">
                   <label className="label text-[11px]" htmlFor={`item-name-${idx}`}>
                     Item name
                   </label>
                   <input
                     id={`item-name-${idx}`}
+                    readOnly={Boolean(item.catalogId)}
                     className="input"
                     value={item.name}
                     onChange={(e) =>
@@ -509,6 +556,7 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
                   </label>
                   <input
                     id={`item-unit-${idx}`}
+                    readOnly={Boolean(item.catalogId)}
                     className="input"
                     placeholder="kg, hr…"
                     value={item.unit}
@@ -551,7 +599,7 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
                 <Check size={15} className="stroke-[2.5]" aria-hidden /> Price list saved ({items.length} items)!
               </span>
             ) : (
-              <span>{items.length} item{items.length === 1 ? '' : 's'} in catalog • Transparent prices attract more buyers.</span>
+              <span>{items.length} item{items.length === 1 ? '' : 's'} in your price list • Transparent prices help shoppers compare.</span>
             )}
           </div>
 
@@ -587,6 +635,8 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
         </div>
       </section>
 
+      <OwnerPriceTrust shop={shop} hasUnsavedPrices={updateShop.isPending || JSON.stringify(items) !== JSON.stringify(savedItems)} onConfirmed={(updated) => { setItems(toItemDrafts(updated.pricing.items)); setSavedItems(toItemDrafts(updated.pricing.items)); }} />
+
       {/* --- Offers ----------------------------------------------------- */}
       <section className="card p-5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -605,7 +655,7 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
             onClick={() =>
               setOffers((rows) => [
                 ...rows,
-                { title: '', discountType: 'percentage', discountValue: '', code: '', validUntil: '' },
+                { title: '', discountType: 'percentage', discountValue: '', code: '', validUntil: '', isActive: true },
               ])
             }
           >
@@ -703,10 +753,10 @@ export function ShopEditor({ shop }: { shop: ShopDetail }) {
               <span className="text-rose-600 dark:text-rose-400 font-medium">{sectionErrors.offers}</span>
             ) : savedSection === 'offers' ? (
               <span className="inline-flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-400">
-                <Check size={15} className="stroke-[2.5]" aria-hidden /> Offers saved ({offers.length} active)!
+                <Check size={15} className="stroke-[2.5]" aria-hidden /> Offers saved ({offers.length})!
               </span>
             ) : (
-              <span>Running special discounts can increase customer discovery by up to 3x.</span>
+              <span>Active offers appear on your shop page and in Deals.</span>
             )}
           </div>
 

@@ -400,7 +400,10 @@ function ShopsTab() {
         <EmptyState icon={<Store className="size-8" />} title="No shops match this filter" />
       )}
 
-      <VerifyModal shop={reviewing} onClose={() => setReviewing(null)} />
+      {/* Keyed per target: these wrappers stay mounted while closed, so without
+          the key a rejection reason typed for one shop would carry over to the
+          next shop opened. */}
+      <VerifyModal key={reviewing?.id ?? 'closed'} shop={reviewing} onClose={() => setReviewing(null)} />
       <ShopEditModal shop={editing} onClose={() => setEditing(null)} />
     </div>
   );
@@ -854,7 +857,14 @@ function CategoriesTab() {
         </div>
       )}
 
-      <CategoryModal target={editing} onClose={() => setEditing(null)} />
+      {/* Keyed so the form state re-initialises per target: this component stays
+          mounted across opens, and without the key an existing category would
+          render an empty form because useState ran when target was null. */}
+      <CategoryModal
+        key={editing === 'new' ? 'new' : (editing?._id ?? 'closed')}
+        target={editing}
+        onClose={() => setEditing(null)}
+      />
     </div>
   );
 }

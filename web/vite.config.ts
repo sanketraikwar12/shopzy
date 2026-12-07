@@ -12,8 +12,17 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // Keeps the browser same-origin in dev: no CORS preflights, cookies just work.
-      '/api': { target: 'http://localhost:4000', changeOrigin: true },
-      '/static': { target: 'http://localhost:4000', changeOrigin: true },
+      '/api': { target: process.env.API_PROXY_TARGET ?? 'http://localhost:4000', changeOrigin: true },
+      '/static': { target: process.env.API_PROXY_TARGET ?? 'http://localhost:4000', changeOrigin: true },
+    },
+  },
+  // `vite preview` serves the production build; without the same proxy every
+  // API call would 404 against the static server and every page would error.
+  preview: {
+    port: 4173,
+    proxy: {
+      '/api': { target: process.env.API_PROXY_TARGET ?? 'http://localhost:4000', changeOrigin: true },
+      '/static': { target: process.env.API_PROXY_TARGET ?? 'http://localhost:4000', changeOrigin: true },
     },
   },
   build: {

@@ -45,10 +45,22 @@ export function SearchPage() {
 
   const q = params.get('q') ?? '';
   const category = params.get('category') ?? '';
-  const sort = (params.get('sort') as SortKey) ?? (coords ? 'distance' : 'relevance');
-  const page = Number(params.get('page') ?? 1);
-  const minRating = params.get('minRating') ? Number(params.get('minRating')) : undefined;
-  const maxPrice = params.get('maxPrice') ? Number(params.get('maxPrice')) : undefined;
+  // URL params are user-editable: fall back to a valid sort/page instead of
+  // forwarding '' , 'NaN' or 'distance' without coordinates and 400-ing the API.
+  const sortParam = params.get('sort');
+  const sort: SortKey =
+    sortParam && SORT_OPTIONS.some((o) => o.value === sortParam && (!o.needsGeo || coords))
+      ? (sortParam as SortKey)
+      : coords
+        ? 'distance'
+        : 'relevance';
+  const page = Math.min(500, Math.max(1, Math.floor(Number(params.get('page')) || 1)));
+  // Clamp user-editable URL values to what the API accepts, so a hand-edited
+  // link (minRating=99, maxPrice=-1) shows results instead of a 400 error.
+  const ratingRaw = Number(params.get('minRating'));
+  const minRating = Number.isFinite(ratingRaw) && ratingRaw >= 1 && ratingRaw <= 5 ? ratingRaw : undefined;
+  const priceRaw = Number(params.get('maxPrice'));
+  const maxPrice = Number.isFinite(priceRaw) && priceRaw > 0 ? priceRaw : undefined;
 
   const routerLocation = useRouterLocation();
   const isDealsRoute = routerLocation.pathname === '/deals';
@@ -61,6 +73,13 @@ export function SearchPage() {
         ).map((f) => f.key),
       ),
     [params, isDealsRoute],
+  );
+
+  // '/deals' means "shops with offers": remove/disable the switch so the UI
+  // never advertises a toggle that the route immediately re-applies.
+  const lockedFeatures = useMemo(
+    () => (isDealsRoute ? new Set(['hasOffers']) : undefined),
+    [isDealsRoute],
   );
 
   const searchParams: SearchParams = {
@@ -119,6 +138,7 @@ export function SearchPage() {
       radius={radius}
       hasGeo={Boolean(coords)}
       activeFeatures={activeFeatures}
+      lockedFeatures={lockedFeatures}
       facets={data?.meta?.facets}
       onUpdate={update}
       onRadiusChange={setRadius}
@@ -196,7 +216,7 @@ export function SearchPage() {
                 <FilterChip
                   key={key}
                   label={FEATURE_FILTERS.find((f) => f.key === key)?.label ?? key}
-                  onRemove={() => update({ [key]: undefined })}
+                  onRemove={lockedFeatures?.has(key) ? undefined : () => update({ [key]: undefined })}
                 />
               ))}
             </div>
@@ -262,13 +282,15 @@ export function SearchPage() {
   );
 }
 
-function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+function FilterChip({ label, onRemove }: { label: string; onRemove?: () => void }) {
   return (
     <span className="chip bg-brand-100 text-brand-800">
       {label}
-      <button type="button" onClick={onRemove} aria-label={`Remove ${label} filter`} className="hover:text-brand-950">
-        <X size={12} />
-      </button>
+      {onRemove && (
+        <button type="button" onClick={onRemove} aria-label={`Remove ${label} filter`} className="hover:text-brand-950">
+          <X size={12} />
+        </button>
+      )}
     </span>
   );
 }
@@ -281,6 +303,8 @@ interface FilterPanelProps {
   radius: number;
   hasGeo: boolean;
   activeFeatures: Set<string>;
+  /** Filters implied by the current route (e.g. hasOffers on /deals). */
+  lockedFeatures?: Set<string>;
   facets?: { categories: Array<{ value: string; count: number }>; ratings: Array<{ value: number; count: number }> };
   onUpdate: (patch: Record<string, string | undefined>) => void;
   onRadiusChange: (radius: number) => void;
@@ -295,6 +319,7 @@ function FilterPanel({
   radius,
   hasGeo,
   activeFeatures,
+  lockedFeatures,
   facets,
   onUpdate,
   onRadiusChange,
@@ -392,17 +417,28 @@ function FilterPanel({
       <fieldset>
         <legend className="label">Features</legend>
         <div className="space-y-0.5">
-          {FEATURE_FILTERS.map((f) => (
-            <label key={f.key} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-ink-50 dark:hover:bg-slate-800">
-              <input
-                type="checkbox"
-                checked={activeFeatures.has(f.key)}
-                onChange={(e) => onUpdate({ [f.key]: e.target.checked ? 'true' : undefined })}
-                className="size-4 rounded border-ink-300 text-brand-600 focus:ring-brand-500"
-              />
-              <span className="text-sm text-ink-700 dark:text-slate-300">{f.label}</span>
-            </label>
-          ))}
+          {FEATURE_FILTERS.map((f) => {
+            const locked = lockedFeatures?.has(f.key) ?? false;
+            return (
+              <label
+                key={f.key}
+                className={clsx(
+                  'flex items-center gap-2.5 rounded-lg px-2 py-1.5',
+                  locked ? 'cursor-default' : 'cursor-pointer hover:bg-ink-50 dark:hover:bg-slate-800',
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={locked || activeFeatures.has(f.key)}
+                  disabled={locked}
+                  onChange={(e) => onUpdate({ [f.key]: e.target.checked ? 'true' : undefined })}
+                  className="size-4 rounded border-ink-300 text-brand-600 focus:ring-brand-500 disabled:opacity-60"
+                />
+                <span className="flex-1 text-sm text-ink-700 dark:text-slate-300">{f.label}</span>
+                {locked && <span className="text-[11px] text-ink-400 dark:text-slate-500">Deals page</span>}
+              </label>
+            );
+          })}
         </div>
       </fieldset>
     </div>
