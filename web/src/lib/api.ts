@@ -269,6 +269,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   try {
     payload = (await res.json()) as ApiEnvelope<T>;
   } catch {
+    if (res.status === 413) {
+      throw new ApiError(413, 'PAYLOAD_TOO_LARGE', 'Uploaded photos are too large. Keep total size under 4 MB per upload.');
+    }
     throw new ApiError(res.status, 'NETWORK_ERROR', 'Could not reach the server. Please check your connection.');
   }
 

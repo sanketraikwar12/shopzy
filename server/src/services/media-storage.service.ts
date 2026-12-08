@@ -10,6 +10,71 @@ function sign(params: Record<string, string>) {
   return createHash('sha1').update(input + env.CLOUDINARY_API_SECRET).digest('hex');
 }
 
+const VERCEL_BLOB_API_URL = 'https://vercel.com/api/blob';
+const VERCEL_BLOB_API_VERSION = '13';
+
+function parseBlobStoreId(token = env.BLOB_READ_WRITE_TOKEN): string {
+  const [, , , storeId = ''] = token.trim().split('_');
+  return storeId;
+}
+
+export function isVercelBlobUrl(url: string, expectedStoreId = parseBlobStoreId()): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.public.blob.vercel-storage.com')) return false;
+    if (expectedStoreId && parsed.hostname !== `${expectedStoreId.toLowerCase()}.public.blob.vercel-storage.com`) return false;
+    return /^\/shopzy\/[a-f\d-]{36}\.[a-z0-9]+$/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function blobHeaders(token: string, extra: Record<string, string> = {}): Record<string, string> {
+  const storeId = parseBlobStoreId(token);
+  return {
+    authorization: `Bearer ${token}`,
+    'x-api-version': VERCEL_BLOB_API_VERSION,
+    ...(storeId ? { 'x-vercel-blob-store-id': storeId } : {}),
+    ...extra,
+  };
+}
+
+async function uploadToVercelBlob(buffer: Buffer, filename: string): Promise<string> {
+  const token = env.BLOB_READ_WRITE_TOKEN.trim();
+  const pathname = `shopzy/${filename}`;
+  const params = new URLSearchParams({ pathname });
+  try {
+    const response = await fetch(`${VERCEL_BLOB_API_URL}/?${params.toString()}`, {
+      method: 'PUT',
+      headers: blobHeaders(token, {
+        'x-vercel-blob-access': 'public',
+        'x-content-type': 'image/webp',
+        'x-add-random-suffix': '0',
+      }),
+      body: new Uint8Array(buffer),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`Blob upload rejected (${response.status})`);
+    const result = (await response.json()) as { url?: string; pathname?: string };
+    if (!result.url || !isVercelBlobUrl(result.url)) throw new Error('Unexpected blob upload URL');
+    return result.url;
+  } catch {
+    throw new ApiError(503, 'Image storage is unavailable. Please try again.', 'STORAGE_UNAVAILABLE');
+  }
+}
+
+export async function removeVercelBlobFile(url: string): Promise<void> {
+  const token = env.BLOB_READ_WRITE_TOKEN.trim();
+  if (!token || !isVercelBlobUrl(url)) return;
+  const response = await fetch(`${VERCEL_BLOB_API_URL}/delete`, {
+    method: 'POST',
+    headers: blobHeaders(token, { 'content-type': 'application/json' }),
+    body: JSON.stringify({ urls: [url] }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`Blob deletion rejected (${response.status})`);
+}
+
 export async function storeUploadedFile(file: Express.Multer.File): Promise<string> {
   let buffer: Buffer;
   try {
@@ -26,6 +91,9 @@ export async function storeUploadedFile(file: Express.Multer.File): Promise<stri
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, filename), buffer, { flag: 'wx' });
     return `/static/uploads/${filename}`;
+  }
+  if (env.STORAGE_DRIVER === 'vercel_blob') {
+    return uploadToVercelBlob(buffer, `${randomUUID()}.webp`);
   }
   const params = { public_id: `shopzy/${randomUUID()}`, timestamp: String(Math.floor(Date.now() / 1000)) };
   const form = new FormData();

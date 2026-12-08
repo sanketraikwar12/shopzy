@@ -96,4 +96,14 @@ describe('API request handling', () => {
     expect(results.every((result) => (result.data as { ready: boolean }).ready)).toBe(true);
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/auth/refresh'))).toHaveLength(1);
   });
+
+  it('surfaces PAYLOAD_TOO_LARGE clearly when an edge proxy returns non-JSON 413', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('Request Entity Too Large', { status: 413 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { api } = await import('../src/lib/api');
+    await expect(api.upload('/shops/abc123/images', new FormData())).rejects.toMatchObject({
+      status: 413,
+      code: 'PAYLOAD_TOO_LARGE',
+    });
+  });
 });

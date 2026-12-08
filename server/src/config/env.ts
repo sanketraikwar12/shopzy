@@ -65,7 +65,8 @@ const schema = z.object({
   EMAIL_FROM: str(''),
   APP_URL: z.string().url().default(isVercelRuntime ? resolveVercelAppUrl() : 'http://localhost:5173'),
 
-  STORAGE_DRIVER: z.enum(['local', 'cloudinary']).default('local'),
+  STORAGE_DRIVER: z.enum(['local', 'cloudinary', 'vercel_blob']).default(process.env.BLOB_READ_WRITE_TOKEN ? 'vercel_blob' : 'local'),
+  BLOB_READ_WRITE_TOKEN: str(''),
   CLOUDINARY_CLOUD_NAME: z.string().regex(/^[a-zA-Z0-9_-]*$/).default(''),
   CLOUDINARY_API_KEY: str(''),
   CLOUDINARY_API_SECRET: str(''),
@@ -119,6 +120,9 @@ if (env.EMAIL_PROVIDER === 'resend') {
 }
 if (env.STORAGE_DRIVER === 'cloudinary') {
   for (const name of ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'] as const) if (!env[name]) missingProviderSettings.push(name);
+}
+if (env.STORAGE_DRIVER === 'vercel_blob' && !env.BLOB_READ_WRITE_TOKEN) {
+  missingProviderSettings.push('BLOB_READ_WRITE_TOKEN');
 }
 if (missingProviderSettings.length) {
   console.error(`Missing provider configuration: ${missingProviderSettings.join(', ')}`);

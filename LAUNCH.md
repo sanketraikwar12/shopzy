@@ -183,8 +183,10 @@ cross-origin workarounds.
    METRICS_TOKEN=<random-32+-chars>
    MAX_UPLOAD_MB=4
    ```
-   Optional persistent media/notifications: configure Cloudinary (`STORAGE_DRIVER=cloudinary`),
-   Resend (`EMAIL_PROVIDER=resend`), or Twilio (`SMS_PROVIDER=twilio`) per Section 5.
+   Optional persistent media/notifications: attach a public **Vercel Blob** store
+   (`BLOB_READ_WRITE_TOKEN`, which automatically sets the default driver to
+   `vercel_blob`) or configure Cloudinary (`STORAGE_DRIVER=cloudinary`), Resend
+   (`EMAIL_PROVIDER=resend`), or Twilio (`SMS_PROVIDER=twilio`) per Section 5.
    (`STORAGE_DRIVER=local` falls back to ephemeral `/tmp` on Vercel.)
 2. Run index creation and initial super-admin bootstrap once from a terminal with access
    to `MONGODB_URI`:

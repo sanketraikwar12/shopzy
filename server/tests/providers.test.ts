@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { env } from '../src/config/env';
 import { sendResetEmail, sendSms } from '../src/services/delivery.service';
 import { forgotPassword, register, login } from '../src/services/auth.service';
-import { storeUploadedFile, removeCloudinaryFile } from '../src/services/media-storage.service';
+import { storeUploadedFile, removeCloudinaryFile, removeVercelBlobFile } from '../src/services/media-storage.service';
 import { issueOtp, otpStateId } from '../src/utils/otp';
 import { AuthState } from '../src/models/AuthState';
 import { clearCache, createUser } from './helpers';
@@ -102,4 +102,46 @@ it('returns a safe storage failure and attempts cleanup after rejected uploads',
   const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('private details', { status: 500 })).mockResolvedValueOnce(new Response('{"result":"not found"}'));
   await expect(storeUploadedFile(file)).rejects.toMatchObject({ statusCode: 503, code: 'STORAGE_UNAVAILABLE' });
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('uploads optimized images into Vercel Blob and deletes only app-owned blob URLs', async () => {
+  Object.assign(env, {
+    STORAGE_DRIVER: 'vercel_blob',
+    BLOB_READ_WRITE_TOKEN: 'vercel_blob_rw_storeTest123_secretTokenValue',
+  });
+
+  const fetchMock = vi.spyOn(global, 'fetch').mockImplementation(async (url, request) => {
+    const headers = request?.headers as Record<string, string>;
+    expect(String(url)).toMatch(/^https:\/\/vercel\.com\/api\/blob\/\?pathname=shopzy%2F[a-f\d-]{36}\.webp$/);
+    expect(request?.method).toBe('PUT');
+    expect(headers.authorization).toBe('Bearer vercel_blob_rw_storeTest123_secretTokenValue');
+    expect(headers['x-vercel-blob-store-id']).toBe('storeTest123');
+    expect(headers['x-vercel-blob-access']).toBe('public');
+    expect(headers['x-content-type']).toBe('image/webp');
+    const pathname = new URL(String(url)).searchParams.get('pathname')!;
+    return new Response(JSON.stringify({
+      url: `https://storeTest123.public.blob.vercel-storage.com/${pathname}`,
+      pathname,
+    }));
+  });
+
+  const url = await storeUploadedFile(file);
+  expect(url).toMatch(/^https:\/\/storeTest123\.public\.blob\.vercel-storage\.com\/shopzy\/[a-f\d-]{36}\.webp$/);
+
+  fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ deleted: true }), { status: 200 }));
+  await removeVercelBlobFile(url);
+  expect(String(fetchMock.mock.calls[1][0])).toBe('https://vercel.com/api/blob/delete');
+
+  await removeVercelBlobFile('https://otherStore.public.blob.vercel-storage.com/shopzy/00000000-0000-0000-0000-000000000000.webp');
+  await removeVercelBlobFile('https://storeTest123.public.blob.vercel-storage.com/unrelated/photo.webp');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('returns a safe storage error when Vercel Blob upload fails', async () => {
+  Object.assign(env, {
+    STORAGE_DRIVER: 'vercel_blob',
+    BLOB_READ_WRITE_TOKEN: 'vercel_blob_rw_storeTest123_secretTokenValue',
+  });
+  vi.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('upstream error', { status: 500 }));
+  await expect(storeUploadedFile(file)).rejects.toMatchObject({ statusCode: 503, code: 'STORAGE_UNAVAILABLE' });
 });

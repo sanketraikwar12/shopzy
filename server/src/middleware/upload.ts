@@ -3,7 +3,7 @@ import path from 'path';
 import multer from 'multer';
 import { env, resolveUploadRoot } from '../config/env';
 import { ApiError } from '../utils/ApiError';
-import { removeCloudinaryFile } from '../services/media-storage.service';
+import { isVercelBlobUrl, removeCloudinaryFile, removeVercelBlobFile } from '../services/media-storage.service';
 import { logger } from '../config/logger';
 
 const uploadRoot = resolveUploadRoot();
@@ -46,6 +46,10 @@ const PUBLIC_PREFIX = '/static/uploads/';
 export async function removeStoredFile(url: string): Promise<void> {
   if (url.startsWith('https://res.cloudinary.com/')) {
     try { await removeCloudinaryFile(url); } catch { logger.warn('Stored image cleanup failed; retry cleanup from the media provider console'); }
+    return;
+  }
+  if (isVercelBlobUrl(url)) {
+    try { await removeVercelBlobFile(url); } catch { logger.warn('Stored blob cleanup failed; retry cleanup from Vercel Blob storage'); }
     return;
   }
   if (!url.startsWith(PUBLIC_PREFIX)) return;
