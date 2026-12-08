@@ -163,3 +163,34 @@ comparison, price reporting and resolution, session restoration after reload,
 denied geolocation, request failure/retry, and homepage counts. Failure diagnostics
 go to `test-results/` and `playwright-report/`. CI installs Chromium and runs these
 tests alongside the API suite.
+
+## 7. Full-stack deployment on Vercel (free tier)
+
+Root [vercel.json](vercel.json) builds both workspaces (`npm run build`), serves
+`web/dist` as the SPA, and routes `/api/*`, `/static/*`, `/livez`, `/readyz`,
+and `/metrics` to [api/index.js](api/index.js) (`server/src/serverless.ts`) on
+the same origin so `sameSite: 'strict'` refresh and CSRF cookies work without
+cross-origin workarounds.
+
+1. Import the repository into Vercel with **Root Directory** left at the repo root (`.`),
+   leave `VITE_API_URL` unset so calls stay same-origin (`/api/v1`), and set:
+   ```dotenv
+   NODE_ENV=production
+   MONGODB_URI=<your-mongodb-atlas-uri>
+   SINGLE_INSTANCE=true
+   JWT_ACCESS_SECRET=<random-32+-chars>
+   JWT_REFRESH_SECRET=<different-random-32+-chars>
+   METRICS_TOKEN=<random-32+-chars>
+   MAX_UPLOAD_MB=4
+   ```
+   Optional persistent media/notifications: configure Cloudinary (`STORAGE_DRIVER=cloudinary`),
+   Resend (`EMAIL_PROVIDER=resend`), or Twilio (`SMS_PROVIDER=twilio`) per Section 5.
+   (`STORAGE_DRIVER=local` falls back to ephemeral `/tmp` on Vercel.)
+2. Run index creation and initial super-admin bootstrap once from a terminal with access
+   to `MONGODB_URI`:
+   ```sh
+   npx tsx server/src/scripts/ensure-indexes.ts
+   ADMIN_EMAIL=you@example.com ADMIN_PHONE=9876543210 ADMIN_PASSWORD='...' npm run create-admin -w server
+   ```
+   Or seed the Bhopal demo catalog once on a fresh database with `NODE_ENV=production`,
+   `SEED_ALLOW_DEMO_DATA=true`, `SEED_ADMIN_EMAIL=...`, `SEED_ADMIN_PASSWORD=...`, and `--force`.

@@ -54,6 +54,18 @@ export default tseslint.config(
     },
   },
 
+  // ---- Vercel Serverless entrypoint (CommonJS) ------------------------------
+  {
+    files: ['api/**/*.js'],
+    languageOptions: {
+      globals: globals.node,
+      parserOptions: { ecmaVersion: 2022, sourceType: 'commonjs' },
+    },
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
+    },
+  },
+
   // ---- Server ---------------------------------------------------------------
   {
     files: ['server/src/**/*.ts', 'server/tests/**/*.ts', 'server/e2e/**/*.ts', 'e2e/**/*.ts'],

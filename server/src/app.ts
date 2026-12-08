@@ -5,7 +5,7 @@ import express, { type Application } from 'express';
 import helmet from 'helmet';
 import hpp from 'hpp';
 import mongoose from 'mongoose';
-import { env, isProd } from './config/env';
+import { env, isProd, resolveVercelOrigins } from './config/env';
 import { dbHealth } from './config/db';
 import { ApiError } from './utils/ApiError';
 import { csrfProtection } from './middleware/csrf';
@@ -17,7 +17,11 @@ import { UPLOAD_ROOT } from './middleware/upload';
 import { metricsHandler, metricsMiddleware } from './utils/metrics';
 import routes from './routes';
 
-export function createApp(): Application {
+export interface CreateAppOptions {
+  ensureDb?: () => Promise<unknown>;
+}
+
+export function createApp(options: CreateAppOptions = {}): Application {
   const app = express();
 
   // Enable only when direct access is blocked and exactly one trusted proxy
@@ -29,6 +33,11 @@ export function createApp(): Application {
   const allowedOrigins = env.CLIENT_ORIGIN.split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+  if (process.env.VERCEL === '1' && (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL)) {
+    for (const origin of resolveVercelOrigins().split(',')) {
+      if (!allowedOrigins.includes(origin)) allowedOrigins.push(origin);
+    }
+  }
 
   // --- Security headers (OWASP A05) -----------------------------------------
   app.use(
@@ -109,7 +118,14 @@ export function createApp(): Application {
     res.status(200).json({ status: 'live', uptime: Math.round(process.uptime()), version: '1.0.0' });
   });
 
-  app.get('/readyz', (_req, res) => {
+  app.get('/readyz', async (_req, res) => {
+    if (options.ensureDb) {
+      try {
+        await options.ensureDb();
+      } catch {
+        // Reflected below as 503 degraded when the connection is unavailable.
+      }
+    }
     const isReady = mongoose.connection.readyState === 1;
     res.status(isReady ? 200 : 503).json({
       status: isReady ? 'ready' : 'degraded',
@@ -123,6 +139,17 @@ export function createApp(): Application {
   app.get('/metrics', metricsHandler);
 
   // --- API -------------------------------------------------------------------
+  if (options.ensureDb) {
+    const ensureDb = options.ensureDb;
+    app.use(env.API_PREFIX, async (_req, _res, next) => {
+      try {
+        await ensureDb();
+        next();
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
   app.use(env.API_PREFIX, generalLimiter, routes);
 
   app.get('/', (_req, res) => {

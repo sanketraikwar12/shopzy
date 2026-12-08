@@ -1,8 +1,24 @@
 import dotenv from 'dotenv';
+import os from 'os';
 import path from 'path';
 import { z } from 'zod';
 
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+
+const isVercelRuntime = process.env.VERCEL === '1';
+
+export function resolveVercelOrigins(envVars: NodeJS.ProcessEnv = process.env): string {
+  const hosts = [envVars.VERCEL_PROJECT_PRODUCTION_URL, envVars.VERCEL_URL]
+    .filter((host): host is string => Boolean(host?.trim()))
+    .map((host) => (host.startsWith('http://') || host.startsWith('https://') ? host : `https://${host.trim()}`));
+  return hosts.length ? [...new Set(hosts)].join(',') : 'http://localhost:5173';
+}
+
+export function resolveVercelAppUrl(envVars: NodeJS.ProcessEnv = process.env): string {
+  const host = envVars.VERCEL_PROJECT_PRODUCTION_URL?.trim() || envVars.VERCEL_URL?.trim();
+  if (!host) return 'http://localhost:5173';
+  return host.startsWith('http://') || host.startsWith('https://') ? host : `https://${host}`;
+}
 
 const bool = (def: boolean) =>
   z
@@ -27,7 +43,7 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: num(4000),
   API_PREFIX: str('/api/v1'),
-  CLIENT_ORIGIN: str('http://localhost:5173'),
+  CLIENT_ORIGIN: str(isVercelRuntime ? resolveVercelOrigins() : 'http://localhost:5173'),
 
   MONGODB_URI: str(''),
   REDIS_URL: str(''),
@@ -47,7 +63,7 @@ const schema = z.object({
   EMAIL_PROVIDER: z.enum(['development', 'resend']).default('development'),
   RESEND_API_KEY: str(''),
   EMAIL_FROM: str(''),
-  APP_URL: z.string().url().default('http://localhost:5173'),
+  APP_URL: z.string().url().default(isVercelRuntime ? resolveVercelAppUrl() : 'http://localhost:5173'),
 
   STORAGE_DRIVER: z.enum(['local', 'cloudinary']).default('local'),
   CLOUDINARY_CLOUD_NAME: z.string().regex(/^[a-zA-Z0-9_-]*$/).default(''),
@@ -63,7 +79,7 @@ const schema = z.object({
   SEED_ADMIN_EMAIL: str('admin@shopzy.in'),
   SEED_ADMIN_PASSWORD: str('Admin@1234'),
 
-  TRUST_PROXY: bool(false),
+  TRUST_PROXY: bool(isVercelRuntime),
 
   // Set to true *only* for a single-replica deployment that intentionally runs
   // without Redis. Rate limits and idempotency locks then live in process memory
@@ -85,6 +101,14 @@ export const env = parsed.data;
 export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
 export const isDev = env.NODE_ENV === 'development';
+
+/** Uses writable `/tmp` on read-only serverless deployments such as Vercel. */
+export function resolveUploadRoot(uploadDir = env.UPLOAD_DIR, vercel = Boolean(process.env.VERCEL)): string {
+  if (vercel && !path.isAbsolute(uploadDir)) {
+    return path.resolve(os.tmpdir(), uploadDir);
+  }
+  return path.resolve(process.cwd(), uploadDir);
+}
 
 const missingProviderSettings: string[] = [];
 if (env.SMS_PROVIDER === 'twilio') {

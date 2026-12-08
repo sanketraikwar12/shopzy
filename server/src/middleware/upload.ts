@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import { env } from '../config/env';
+import { env, resolveUploadRoot } from '../config/env';
 import { ApiError } from '../utils/ApiError';
 import { removeCloudinaryFile } from '../services/media-storage.service';
 import { logger } from '../config/logger';
 
-const uploadRoot = path.resolve(process.cwd(), env.UPLOAD_DIR);
+const uploadRoot = resolveUploadRoot();
 if (env.STORAGE_DRIVER === 'local' && !fs.existsSync(uploadRoot)) fs.mkdirSync(uploadRoot, { recursive: true });
 
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);

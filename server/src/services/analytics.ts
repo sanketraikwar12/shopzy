@@ -26,9 +26,9 @@ function updateGauge() {
 }
 
 export function enqueueAnalyticsEvent(doc: AnalyticsDoc): void {
-  // Tests assert on documents shortly after the request, so skip buffering
-  // there; production batches to keep the request path free of extra writes.
-  if (isTest) {
+  // Tests assert on documents right away, and serverless instances freeze after
+  // sending a response; skip the deferred timer in both cases.
+  if (isTest || Boolean(process.env.VERCEL)) {
     void AnalyticsEvent.create(doc).catch((err: Error) => {
       logger.warn('Failed to record analytics event', { err: err?.message });
     });

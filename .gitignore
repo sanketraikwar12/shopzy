@@ -18,5 +18,6 @@ server/uploads/
 docs/*
 !docs/OPERATIONS.md
 .cache/
+.vercel
 test-results/
 playwright-report/

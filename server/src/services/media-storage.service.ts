@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import sharp from 'sharp';
-import { env } from '../config/env';
+import { env, resolveUploadRoot } from '../config/env';
 import { ApiError } from '../utils/ApiError';
 
 function sign(params: Record<string, string>) {
@@ -22,7 +22,9 @@ export async function storeUploadedFile(file: Express.Multer.File): Promise<stri
   }
   if (env.STORAGE_DRIVER === 'local') {
     const filename = `${randomUUID()}.webp`;
-    await fs.writeFile(path.resolve(env.UPLOAD_DIR, filename), buffer, { flag: 'wx' });
+    const dir = resolveUploadRoot();
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, filename), buffer, { flag: 'wx' });
     return `/static/uploads/${filename}`;
   }
   const params = { public_id: `shopzy/${randomUUID()}`, timestamp: String(Math.floor(Date.now() / 1000)) };
