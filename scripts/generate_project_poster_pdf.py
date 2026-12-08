@@ -59,6 +59,9 @@ class PosterPDF(FPDF):
         self.add_font("Georgia", "", os.path.join(fonts_dir, "georgia.ttf"))
         self.add_font("Georgia", "B", os.path.join(fonts_dir, "georgiab.ttf"))
         self.add_font("Georgia", "I", os.path.join(fonts_dir, "georgiai.ttf"))
+        self.add_font("TimesNewRoman", "", os.path.join(fonts_dir, "times.ttf"))
+        self.add_font("TimesNewRoman", "B", os.path.join(fonts_dir, "timesbd.ttf"))
+        self.add_font("TimesNewRoman", "I", os.path.join(fonts_dir, "timesi.ttf"))
         self.add_font("SegoeUI", "", os.path.join(fonts_dir, "segoeui.ttf"))
         self.add_font("SegoeUI", "B", os.path.join(fonts_dir, "segoeuib.ttf"))
 
@@ -160,8 +163,8 @@ def build_poster(screen_paths):
 
     # Kicker
     pdf.set_xy(8, 5.0)
-    pdf.set_font("Georgia", "", 9.2)
-    pdf.set_text_color(226, 232, 240)
+    pdf.set_font("TimesNewRoman", "", 10.0)
+    pdf.set_text_color(241, 245, 249)
     pdf.cell(195, 4.5, POSTER_META["kicker"])
 
     # Main Title
@@ -177,8 +180,8 @@ def build_poster(screen_paths):
 
     # Left meta block
     pdf.set_xy(8, 39.2)
-    pdf.set_font("Georgia", "", 8.0)
-    pdf.set_text_color(226, 232, 240)
+    pdf.set_font("TimesNewRoman", "", 8.8)
+    pdf.set_text_color(241, 245, 249)
     for line in POSTER_META["institution_lines"]:
         pdf.set_x(8)
         pdf.cell(94, 4.8, line)
@@ -189,21 +192,24 @@ def build_poster(screen_paths):
     pdf.line(103.5, 38.5, 103.5, 62.5)
 
     # Right meta block
-    pdf.set_xy(106.5, 38.8)
-    pdf.set_font("Georgia", "B", 8.2)
+    pdf.set_xy(106.5, 38.6)
+    pdf.set_font("TimesNewRoman", "B", 9.0)
     pdf.set_text_color(*WHITE)
-    pdf.cell(100, 4.5, POSTER_META["supervisor_heading"])
+    pdf.cell(100, 4.6, POSTER_META["supervisor_heading"])
 
-    pdf.set_xy(106.5, 43.6)
-    pdf.set_font("Georgia", "", 8.0)
-    pdf.set_text_color(226, 232, 240)
-    pdf.cell(100, 4.5, POSTER_META["supervisor_line"])
+    pdf.set_xy(106.5, 43.7)
+    pdf.set_font("TimesNewRoman", "", 8.8)
+    pdf.set_text_color(241, 245, 249)
+    pdf.cell(100, 4.6, POSTER_META["supervisor_line"])
 
-    pdf.set_font("Georgia", "", 8.0)
-    pdf.set_text_color(226, 232, 240)
+    pdf.set_font("TimesNewRoman", "", 8.8)
+    pdf.set_text_color(241, 245, 249)
+    pdf.set_fill_color(*WHITE)
     for idx, b in enumerate(POSTER_META["author_bullets"]):
-        pdf.set_xy(108.5, 49.0 + idx * 4.8)
-        pdf.cell(98, 4.4, f"•  {b}")
+        by = 49.0 + idx * 5.0
+        pdf.circle(109.2, by + 2.3, 0.58, style="F")
+        pdf.set_xy(111.5, by)
+        pdf.cell(96, 4.6, b)
 
     # =========================================================================
     # LEFT COLUMN (x=7, w=97) — PROBLEM, OBJECTIVES, CONCLUSION
@@ -357,10 +363,10 @@ def build_poster(screen_paths):
     pdf.draw_card(res_x, res_y, res_w, res_h, "RESULT")
 
     screens = [
-        ("Hyperlocal Discovery Home", "shopzy.in/", screen_paths["home"]),
-        ("Real-Time Price Comparison", "shopzy.in/compare", screen_paths["compare"]),
+        ("Home Page", "shopzy.in/", screen_paths["home"]),
+        ("Price Comparison", "shopzy.in/compare", screen_paths["compare"]),
         ("Verified Shop, Hours & Price List", "shopzy.in/shop/sagar-gaire", screen_paths["shop"]),
-        ("Super Admin Governance Panel", "shopzy.in/admin", screen_paths["admin"]),
+        ("Super Admin", "shopzy.in/admin", screen_paths["admin"]),
     ]
     frame_w = 89.5
     bar_h = 4.0
